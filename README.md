@@ -96,6 +96,12 @@ If you are using Windows, make sure that Gurobi's `bin` folder, i.e., `<installd
 The above variables are usually automatically set, if Gurobi is installed using the installer with administrator privileges.
 Otherwise, they have to be set manually, see also https://support.gurobi.com/hc/en-us/articles/360060996432-How-do-I-install-Gurobi-on-Windows-without-administrator-credentials-
 
+#### Gurobi License for Tests and CI
+
+Many unit tests use Gurobi, so running the test suite needs a valid Gurobi license, both locally and in CI.
+CI currently uses the maintainer's personal academic [WLS licenses](https://www.gurobi.com/features/academic-wls-license/), stored in the repository secrets `GUROBI_LICENSE` and `GUROBI_LICENSE_TWO`.
+If CI fails with Gurobi license errors, these licenses have probably expired and have to be replaced, e.g., by your own WLS licenses in a fork.
+
 ### Usage
 
 The tool is used through `rail_cli`, built into `build/apps/cli`.
