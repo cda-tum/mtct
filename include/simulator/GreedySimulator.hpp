@@ -394,6 +394,10 @@ private:
    * @brief The train that keeps a train from entering the network at the
    *        current state, see is_ok_to_enter.
    *
+   * @param also_check_reverse_edges Whether a train on the reverse of an
+   *        edge within the braking distance blocks the entry. As in the
+   *        moving authority, see get_absolute_distance_ma, the time-aware A*
+   *        search disables this for its partial states.
    * @return The train occupying the track within the braking distance of the
    *         entering train, or ahead of it in the order of a TTD section
    *         there, or `std::nullopt` if the train can safely enter.
@@ -403,7 +407,8 @@ private:
                 const std::vector<double>&        train_velocities,
                 const std::unordered_set<size_t>& trains_in_network,
                 const std::vector<std::unordered_set<size_t>>& tr_on_edges,
-                const std::unordered_set<size_t>& trains_left = {}) const;
+                const std::unordered_set<size_t>&              trains_left = {},
+                bool also_check_reverse_edges = true) const;
 
   /**
    * @brief Determines which trains are due and able to enter at time @p t.

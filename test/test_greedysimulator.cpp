@@ -4605,6 +4605,49 @@ SIMULATOR_TEST(TrainsFollowing) {
   EXPECT_EQ(sim_res6.exit_times.at(tr2), 70);
 }
 
+SIMULATOR_TEST(EntryIgnoresOppositeTrainsInPartialStates) {
+  // Train1 stops at v1, the end of its partial route, within the braking
+  // distance of Train2 entering at v0 in the opposite direction. Only if
+  // opposite trains block each other may this prevent Train2's entry.
+  instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto const v0 =
+      instance.get_editable_network().add_vertex("v0", VertexType::TTD);
+  auto const v1 =
+      instance.get_editable_network().add_vertex("v1", VertexType::TTD);
+  auto const v2 =
+      instance.get_editable_network().add_vertex("v2", VertexType::TTD);
+
+  auto const v0_v1 =
+      instance.get_editable_network().add_edge(v0, v1, 100, 20, true);
+  auto const v1_v2 =
+      instance.get_editable_network().add_edge(v1, v2, 1000, 20, true);
+  auto const v2_v1 =
+      instance.get_editable_network().add_edge(v2, v1, 1000, 20, true);
+  [[maybe_unused]] auto const v1_v0 =
+      instance.get_editable_network().add_edge(v1, v0, 100, 20, true);
+
+  instance.get_editable_network().add_successor(v0_v1, v1_v2);
+  instance.get_editable_network().add_successor(v2_v1, v1_v0);
+
+  // Braking distance of Train2 at entry: 20^2 / (2 * 1) = 200 > 100
+  auto const tr1 = instance.add_train("Train1", 20, 10, 2, 2, true, 0, 10,
+                                      {"v2"}, 200, 10, {"v0"});
+  auto const tr2 = instance.add_train("Train2", 20, 20, 1, 1, true, 10, 20,
+                                      {"v0"}, 200, 20, {"v2"});
+
+  TypeParam simulator(instance, {});
+  simulator.set_train_edges_of_tr(tr1, {v2_v1});
+  simulator.set_train_edges_of_tr(tr2, {v0_v1, v1_v2});
+  simulator.set_vertex_orders_of_vertex(v0, {tr2});
+  simulator.set_vertex_orders_of_vertex(v2, {tr1, tr2});
+
+  // Opposite trains block each other: Train2 misses its entry
+  EXPECT_FALSE(simulator.simulate(5.0, false, false, false, true).success);
+  // Partial state of the time-aware search: Train2 enters
+  EXPECT_TRUE(simulator.simulate(5.0, false, false, false, false).success);
+}
+
 SIMULATOR_TEST(DiscretizationErrorFix) {
   static plog::ColorConsoleAppender<plog::TxtFormatter> console_appender;
   plog::init(plog::verbose, &console_appender);
