@@ -601,7 +601,8 @@ cda_rail::simulator::GreedySimulator::simulate(
           blocked_by_headway
               ? train_ahead_at_entry(tr)
               : entry_blocker(tr, train_positions, train_velocities,
-                              trains_in_network, trains_on_edges, trains_left);
+                              trains_in_network, trains_on_edges, trains_left,
+                              block_vertices_after_disappearing);
       if (blocked_by_headway || blocker.has_value()) {
         entry_blockers.at(tr) = blocker;
       }
@@ -1148,7 +1149,8 @@ std::optional<size_t> cda_rail::simulator::GreedySimulator::entry_blocker(
     const std::vector<double>&                     train_velocities,
     const std::unordered_set<size_t>&              trains_in_network,
     const std::vector<std::unordered_set<size_t>>& tr_on_edges,
-    const std::unordered_set<size_t>&              trains_left) const {
+    const std::unordered_set<size_t>&              trains_left,
+    bool also_check_reverse_edges) const {
   const auto v0 = get_instance()->get_const_schedule(tr).get_initial_velocity();
   const auto bd = tr_braking_distance(tr, v0);
   const auto milestones = edge_milestones(tr);
@@ -1173,7 +1175,7 @@ std::optional<size_t> cda_rail::simulator::GreedySimulator::entry_blocker(
     // Potentially train on reverse edge
     const auto reverse_edge_id =
         get_instance()->get_const_network().get_reverse_edge_index(edge_id);
-    if (reverse_edge_id.has_value()) {
+    if (also_check_reverse_edges && reverse_edge_id.has_value()) {
       const auto& potential_trains_reverse =
           tr_on_edges.at(reverse_edge_id.value());
       for (const auto& other_tr : potential_trains_reverse) {

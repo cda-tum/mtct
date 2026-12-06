@@ -1079,9 +1079,13 @@ cda_rail::simulator::EventSimulator::Run::entry_blocker(size_t tr,
         };
       }
     }
-    if (const auto blocker = reverse_edge_use(tr, edges.at(i), t).blocker;
-        blocker.has_value()) {
-      return blocker;
+    // As for moving trains, the partial states of the time-aware A* search
+    // ignore trains in the opposite direction
+    if (m_block_vertices) {
+      if (const auto blocker = reverse_edge_use(tr, edges.at(i), t).blocker;
+          blocker.has_value()) {
+        return blocker;
+      }
     }
     if (const auto blocker = ttd_blocker(tr, i, t); blocker.has_value()) {
       return blocker;
