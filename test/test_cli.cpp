@@ -1639,7 +1639,10 @@ TEST(CliOptions, MbSimRejectsInvalidValues) {
            "-m Unknown",
            "-x -1",
            "--local-contraction 1.5",
+           "--local-contraction 1",
+           "--local-abort-fraction 0",
            "--genetic-population 0",
+           "--genetic-crossover-fraction 0",
            "--export-lp-model",
        }) {
     cda_rail::cli::MbSimSettings settings;

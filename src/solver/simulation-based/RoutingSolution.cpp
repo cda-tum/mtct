@@ -68,7 +68,7 @@ void cda_rail::solver::simulation_based::RoutingSolutionSet::perturb(
         static_cast<double>(instance.get_entry_timestep(tr));
     const auto last_step = instance.get_last_timestep(tr);
     const auto max_timestep_perturbation =
-        std::ceil(fraction * static_cast<double>(last_step));
+        std::ceil(fraction * (static_cast<double>(last_step) - first_step));
     const auto max_speed              = instance.get_instance()
                                             .get_const_train_list()
                                             .get_train(tr)

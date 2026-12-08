@@ -37,6 +37,10 @@ namespace cda_rail::solver::simulation_based {
  *   speed limit of the last edge continues beyond the exit vertex, and
  * - it stops at the end of a dead end.
  *
+ * If the train cannot brake in time, e.g., since it enters too fast for a stop
+ * close to its entry, it is not simulated any further and hence does not leave
+ * the network.
+ *
  * The train leaves the network when its rear passes the exit vertex, unless its
  * last time step is reached before, see SimulationInstance::get_last_timestep.
  */

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <iterator>
@@ -15,6 +16,7 @@
 #include <plog/Log.h>
 #include <random>
 #include <ranges>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -33,6 +35,61 @@ struct MiddleCost {
 using GaType =
     EA::Genetic<cda_rail::solver::simulation_based::RoutingSolutionSet,
                 MiddleCost>;
+
+// openGA seeds its private random engine by the current time and offers no
+// way to seed it otherwise. An explicit instantiation may name a private
+// member, which gives access to the engine in order to seed it.
+using GaRngMember = std::mt19937_64 GaType::*;
+GaRngMember                         ga_rng_member();
+template <GaRngMember Member> struct GaRngAccess {
+  friend GaRngMember ga_rng_member() { return Member; }
+};
+template struct GaRngAccess<&GaType::rng>;
+
+void throw_unless(bool condition, const std::string& message) {
+  if (!condition) {
+    throw cda_rail::exceptions::InvalidInputException(message);
+  }
+}
+
+// Rejects parameters with which the local search might not terminate
+void validate_local_params(
+    const cda_rail::solver::simulation_based::LocalParams& params) {
+  throw_unless(params.abort_sampling_range_fraction > 0,
+               "The abort fraction of the local search must be positive, but "
+               "is " +
+                   std::to_string(params.abort_sampling_range_fraction));
+  throw_unless(params.contraction_coeff >= 0 && params.contraction_coeff < 1,
+               "The contraction coefficient of the local search must be in "
+               "[0, 1), but is " +
+                   std::to_string(params.contraction_coeff));
+}
+
+// Rejects parameters that openGA cannot handle
+void validate_genetic_params(
+    const cda_rail::solver::simulation_based::GeneticParams& params) {
+  throw_unless(params.population > 0,
+               "The population of the genetic algorithm must be positive");
+  throw_unless(params.n_elite >= 0 &&
+                   std::cmp_less_equal(params.n_elite, params.population),
+               "The number of elites of the genetic algorithm must be between "
+               "0 and the population, but is " +
+                   std::to_string(params.n_elite));
+  throw_unless(params.xover_frac > 0 && params.xover_frac <= 1,
+               "The crossover fraction of the genetic algorithm must be in "
+               "(0, 1], but is " +
+                   std::to_string(params.xover_frac));
+  throw_unless(params.mut_rate >= 0 && params.mut_rate <= 1,
+               "The mutation rate of the genetic algorithm must be in [0, 1], "
+               "but is " +
+                   std::to_string(params.mut_rate));
+  // openGA generates this many crossovers, each of two distinct parents
+  const auto n_crossovers =
+      std::round(static_cast<double>(params.population) * params.xover_frac);
+  throw_unless(params.population > 1 || n_crossovers < 1,
+               "A genetic algorithm with crossovers needs a population of at "
+               "least two");
+}
 } // namespace
 
 std::function<double()>
@@ -96,6 +153,7 @@ cda_rail::solver::simulation_based::SolverResult
 cda_rail::solver::simulation_based::RoutingSolver::local_search(
     RoutingSolutionSet starting_solution, const LocalParams& params,
     const SearchLimits& limits, const std::function<double()>& rnd01) {
+  validate_local_params(params);
   auto   current  = evaluate(std::move(starting_solution));
   double fraction = params.start_sampling_range_fraction;
   while (fraction > params.abort_sampling_range_fraction &&
@@ -170,6 +228,7 @@ cda_rail::solver::simulation_based::SolverResult
 cda_rail::solver::simulation_based::RoutingSolver::grasp_search(
     const GreedyParams& greedy_params, const LocalParams& local_params,
     const SearchLimits& limits) {
+  validate_local_params(local_params);
   return repeat(limits, [&] {
     return local_search(greedy_solution(greedy_params, limits).get_solutions(),
                         local_params, limits);
@@ -187,7 +246,9 @@ cda_rail::solver::simulation_based::RoutingSolver::genetic_search(
       .contraction_coeff             = 0.9,
   };
 
+  validate_genetic_params(params);
   GaType ga_obj;
+  (ga_obj.*ga_rng_member()).seed(m_rng_engine());
   ga_obj.problem_mode       = EA::GA_MODE::SOGA;
   ga_obj.multi_threading    = params.is_multithread;
   ga_obj.idle_delay_us      = 0; // switch between threads quickly
@@ -235,19 +296,22 @@ cda_rail::solver::simulation_based::RoutingSolver::genetic_search(
     return child;
   };
   ga_obj.SO_report_generation =
-      [&ga_obj, &limits](int                               generation,
-                         const GaType::thisGenerationType& last_generation,
-                         const RoutingSolutionSet& /*best_genes*/) {
+      [](int generation, const GaType::thisGenerationType& last_generation,
+         const RoutingSolutionSet& /*best_genes*/) {
         // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,readability-inconsistent-ifelse-braces)
         PLOGD << "Generation " << generation << ": best score "
               << last_generation.best_total_cost << ", average score "
               << last_generation.average_cost;
         // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,readability-inconsistent-ifelse-braces)
-        if (deadline_passed(limits)) {
-          ga_obj.user_request_stop = true;
-        }
       };
-  ga_obj.solve();
+  // Instead of openGA's user_request_stop, whose check after the initial
+  // population reads the statistics of a previous generation that does not
+  // exist, the generations are run here until the deadline
+  ga_obj.solve_init();
+  auto stop = EA::StopReason::Undefined;
+  while (stop == EA::StopReason::Undefined && !deadline_passed(limits)) {
+    stop = ga_obj.solve_next_generation();
+  }
 
   return evaluate(ga_obj.last_generation.chromosomes
                       .at(ga_obj.last_generation.best_chromosome_index)

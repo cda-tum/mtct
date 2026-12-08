@@ -28,6 +28,7 @@ class SimulationInstance {
       const instances::GeneralPerformanceOptimizationInstance>
                                      m_instance;
   std::vector<size_t>                m_last_timesteps;
+  std::vector<double>                m_latest_exit_times;
   size_t                             m_n_switch_vars{0};
   std::vector<index_set>             m_usable_edges;
   std::vector<std::optional<size_t>> m_section_of_edge;
@@ -43,7 +44,8 @@ public:
    * @param max_exit_delay Time in seconds after its scheduled exit time by
    *        which every train has to leave the network.
    * @throws cda_rail::exceptions::InvalidInputException If @p max_exit_delay is
-   *         negative or a train enters at a time that is not integral.
+   *         negative, a train enters at a time that is not integral or faster
+   *         than its maximal speed, or reverse edges differ in length.
    */
   SimulationInstance(
       const instances::GeneralPerformanceOptimizationInstance& instance,
@@ -60,6 +62,14 @@ public:
    */
   [[nodiscard]] size_t get_last_timestep(size_t tr) const {
     return m_last_timesteps.at(tr);
+  }
+  /**
+   * @brief The latest time at which train @p tr can leave the network, i.e.,
+   *        its last time step or its scheduled exit time if this is later,
+   *        see TrainTrajectory::get_exit_time.
+   */
+  [[nodiscard]] double get_latest_exit_time(size_t tr) const {
+    return m_latest_exit_times.at(tr);
   }
   /** @brief The time step at which train @p tr enters the network. */
   [[nodiscard]] size_t get_entry_timestep(size_t tr) const;
@@ -91,7 +101,8 @@ public:
   }
   /**
    * @brief An upper bound on the objective of any solution, namely its value
-   *        if every train leaves and serves every stop at its last time step.
+   *        if every train leaves at its latest exit time and serves every stop
+   *        at its last time step.
    */
   [[nodiscard]] double get_objective_upper_bound() const {
     return m_objective_upper_bound;

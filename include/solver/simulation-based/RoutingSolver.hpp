@@ -121,6 +121,9 @@ public:
    * @param limits Only the deadline is used.
    * @param rnd01 Uniform random numbers in [0, 1].
    * @return The best result found.
+   * @throws cda_rail::exceptions::InvalidInputException If the abort fraction
+   *         is not positive or the contraction coefficient is not in [0, 1),
+   *         with which the search might not terminate.
    */
   [[nodiscard]] SolverResult local_search(RoutingSolutionSet  starting_solution,
                                           const LocalParams&  params,
@@ -190,11 +193,19 @@ public:
    * solution has not improved for the maximal number of stall generations, or
    * at the deadline of @p limits.
    *
+   * The random engine of openGA is seeded by the engine of the solver, so the
+   * search is reproducible unless it runs multithreaded or stops at the
+   * deadline.
+   *
    * @param params The parameters of the genetic algorithm.
    * @param local_improv Whether every crossover is improved by a short local
    *        search.
    * @param limits Only the deadline is used.
    * @return The best result of the last generation.
+   * @throws cda_rail::exceptions::InvalidInputException If openGA cannot
+   *         handle @p params, e.g., more elites than the population, a
+   *         crossover fraction that is not in (0, 1], or crossovers within a
+   *         population of one.
    */
   [[nodiscard]] SolverResult genetic_search(const GeneticParams& params,
                                             bool                 local_improv,

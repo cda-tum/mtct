@@ -38,8 +38,8 @@ Its runtime has been improved by an iterative approach [[4]](#references) as wel
 For moving block, no layout has to be designed, and the question becomes how to route and schedule the trains themselves.
 In this case, the times given in the instance are lower bounds only.
 The tool finds routings that minimize a weighted combination of the delays at the stations and when leaving the network.
-They can be obtained by a MILP [[5]](#references) as well as by an A\* search [[8]](#references) on simulated train movements, whose runtime and scalability are improved considerably by time-aware state transitions [[9]](#references).
-In addition, the toolkit includes a heuristic search on a microscopic simulation of the trains, which does not guarantee optimality and is the work of Severin Lochschmidt [[12]](#references).
+They can be obtained by a MILP [[5]](#references) as well as by an A\* search [[8]](#references) on simulated train movements, whose runtime and scalability are improved considerably by time-aware state transitions [[10]](#references).
+In addition, the toolkit includes a heuristic search on a microscopic simulation of the trains, which does not guarantee optimality and is the work of Severin Lochschmidt [[9]](#references).
 
 All of these methods are built on a common problem description and are accessible through a command line app, which also builds and edits the instances they work on.
 The tool is under active development, and more features will follow.
@@ -52,7 +52,7 @@ The tool has been tested under Windows 11 (64-bit) using the MSVC compiler.
 It should also be compatible with any other compiler supporting C++23, where a minimum CMake version of 3.20 is required.
 More precisely, at least GCC 13.0, Clang 17.0, Apple Clang 16.0 (i.e., Xcode 16.0), or MSVC 19.34 (i.e., Visual Studio 2022 17.4) is needed.
 
-Moreover, the tool requires a local installation of a recent Gurobi [[10]](#references) version available at [https://www.gurobi.com/downloads/gurobi-software/](https://www.gurobi.com/downloads/gurobi-software/) as well as a valid [license](https://www.gurobi.com/solutions/licensing/).
+Moreover, the tool requires a local installation of a recent Gurobi [[11]](#references) version available at [https://www.gurobi.com/downloads/gurobi-software/](https://www.gurobi.com/downloads/gurobi-software/) as well as a valid [license](https://www.gurobi.com/solutions/licensing/).
 For academic purposes, Gurobi offers [free academic licenses](https://www.gurobi.com/academia/academic-program-and-licenses/).
 The project currently tests with Gurobi v14.0.0.
 
@@ -665,9 +665,9 @@ Export Options:
 
 ##### A\* Based
 
-`rail_gen_po_moving_block_astar_testing` searches for such a routing using an A\* search on simulated train movements [[8,9]](#references).
+`rail_gen_po_moving_block_astar_testing` searches for such a routing using an A\* search on simulated train movements [[8,10]](#references).
 By default, the trains are simulated in time steps given by `--dt`.
-`--simulator EventBased` uses an event-based simulation instead [[11]](#references), in which a train is only simulated again once something relevant to it happens.
+`--simulator EventBased` uses an event-based simulation instead [[12]](#references), in which a train is only simulated again once something relevant to it happens.
 This is usually faster.
 Its trajectories are exact, apart from trains closely following another one, which are simulated again at the earliest after `--dt` seconds.
 How far the trains are moved in every step is controlled by `--next-state-strategy`, and which heuristic estimates the remaining time by `--remaining-time-heuristic-strategy`.
@@ -789,7 +789,7 @@ Export Options:
 
 ##### Simulation Based
 
-The simulation-based search is the work of Severin Lochschmidt, see [[12]](#references), and has been integrated into this toolkit as `rail_gen_po_moving_block_simulation_testing`.
+The simulation-based search is the work of Severin Lochschmidt, see [[9]](#references), and has been integrated into this toolkit as `rail_gen_po_moving_block_simulation_testing`.
 It searches for such a routing heuristically using a microscopic simulation of the trains.
 Every train is described by speed targets and the directions it takes at switches, from which its trajectory is simulated in time steps of one second.
 The trains are simulated independently of each other, and their conflicts under moving block are penalized.
@@ -949,10 +949,10 @@ If you have any questions, feel free to contact us via etcs.cda@xcit.tum.de or b
 
 [[8]](https://www.cda.cit.tum.de/files/eda/2025_atmos_astar_for_optimal_routing_on_moving_block_systems.pdf) Stefan Engels and Robert Wille. **"Using A\* for Optimal Train Routing on Moving Block Systems"**. Symposium on Algorithmic Approaches for Transportation Modelling, Optimization, and Systems (ATMOS), 2025 ([doi](https://doi.org/10.4230/OASIcs.ATMOS.2025.14), [pdf](https://www.cda.cit.tum.de/files/eda/2025_atmos_astar_for_optimal_routing_on_moving_block_systems.pdf))
 
-[[9]](https://www.cda.cit.tum.de/files/eda/2026_atmos_timeaware_astar_mb.pdf) Stefan Engels and Robert Wille. **"Time-Aware A\* for Optimal Train Routing on Moving Block Systems"**. Symposium on Algorithmic Approaches for Transportation Modelling, Optimization, and Systems (ATMOS), 2026 ([doi](https://doi.org/10.4230/OASIcs.ATMOS.2026.3), [pdf](https://www.cda.cit.tum.de/files/eda/2026_atmos_timeaware_astar_mb.pdf))
+[[9]](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf) Severin Lochschmidt and Stefan Engels and Robert Wille. **"Towards Optimal Train Routing Using Microscopic Simulation on Moving Block Controlled Networks"**. Conference on Computer Science and Intelligence Systems (FedCSIS), 2025 ([doi](https://doi.org/10.15439/2025F9112), [pdf](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf))
 
-[[10]](https://www.gurobi.com) Gurobi Optimization, LLC. **"Gurobi Optimizer Reference Manual"**. 2026
+[[10]](https://www.cda.cit.tum.de/files/eda/2026_atmos_timeaware_astar_mb.pdf) Stefan Engels and Robert Wille. **"Time-Aware A\* for Optimal Train Routing on Moving Block Systems"**. Symposium on Algorithmic Approaches for Transportation Modelling, Optimization, and Systems (ATMOS), 2026 ([doi](https://doi.org/10.4230/OASIcs.ATMOS.2026.3), [pdf](https://www.cda.cit.tum.de/files/eda/2026_atmos_timeaware_astar_mb.pdf))
 
-[11] Sebastian Ludwig. **"Event-Based Simulation of Modern Railway Networks"**. Unpublished bachelor's thesis, Technical University of Munich, 2026
+[[11]](https://www.gurobi.com) Gurobi Optimization, LLC. **"Gurobi Optimizer Reference Manual"**. 2026
 
-[[12]](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf) Severin Lochschmidt and Stefan Engels and Robert Wille. **"Towards Optimal Train Routing Using Microscopic Simulation on Moving Block Controlled Networks"**. Conference on Computer Science and Intelligence Systems (FedCSIS), 2025 ([doi](https://doi.org/10.15439/2025F9112), [pdf](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf))
+[12] Sebastian Ludwig. **"Event-Based Simulation of Modern Railway Networks"**. Unpublished bachelor's thesis, Technical University of Munich, 2026

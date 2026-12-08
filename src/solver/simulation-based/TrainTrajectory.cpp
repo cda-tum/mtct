@@ -16,6 +16,9 @@
 namespace {
 // Tolerance for positions and speeds of the simulation
 constexpr double EPS = 1e-6;
+// Tolerance up to which the braking that the previous time step checked still
+// holds once it is evaluated from the new position
+constexpr double BRAKING_SLACK = 10 * EPS;
 // Number of bisection steps to find the highest feasible speed
 constexpr int BISECTION_STEPS = 50;
 
@@ -191,10 +194,14 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
   size_t next_stop     = next_served_stop(0);
   double hold_until    = 0.0;
   bool   left          = false;
+  // Whether the train cannot brake for a restriction, after which it is not
+  // simulated any further, so that it does not leave the network
+  bool infeasible = false;
   m_positions.emplace_back(pos);
   m_speeds.emplace_back(v);
 
-  while (!left && timestep < instance.get_last_timestep(m_train)) {
+  while (!left && !infeasible &&
+         timestep < instance.get_last_timestep(m_train)) {
     StepEnd step_end{.pos = pos, .speed = 0.0};
     bool    stops_within_step = false;
     if (static_cast<double>(timestep) + EPS >= hold_until) {
@@ -232,8 +239,9 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
         restrictions.push_back({.pos = end_pos, .max_speed = end_speed});
       }
 
-      // Whether the train can have speed w at the end of this time step
-      const auto feasible = [&](double w) {
+      // Whether the train can have speed w at the end of this time step, where
+      // the braking for the restrictions holds up to tol
+      const auto feasible = [&](double w, double tol) {
         const auto new_pos = pos + ((v + w) / 2);
         if (w > train.get_max_speed() + EPS) {
           return false;
@@ -248,10 +256,10 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
             restrictions, [&](const SpeedRestriction& restriction) {
               const auto s     = restriction.pos;
               const auto max_v = restriction.max_speed;
-              if (new_pos <= s + EPS) {
+              if (new_pos <= s + tol) {
                 return w <= max_v ||
                        new_pos + (((w * w) - (max_v * max_v)) / (2 * d)) <=
-                           s + EPS;
+                           s + tol;
               }
               // s is passed within this time step
               if (w > max_v + EPS) {
@@ -260,18 +268,18 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
               return v <= max_v ||
                      (v - w > EPS &&
                       pos + (((v * v) - (max_v * max_v)) / (2 * (v - w))) <=
-                          s + EPS);
+                          s + tol);
             });
       };
 
       double w = w_des;
-      if (!feasible(w_des)) {
-        if (feasible(w_lo)) {
+      if (!feasible(w_des, EPS)) {
+        if (feasible(w_lo, EPS)) {
           double lo = w_lo;
           double hi = w_des;
           for (int i = 0; i < BISECTION_STEPS; ++i) {
             const auto mid = (lo + hi) / 2;
-            if (feasible(mid)) {
+            if (feasible(mid, EPS)) {
               lo = mid;
             } else {
               hi = mid;
@@ -290,19 +298,29 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
           }
           if (stop_point.has_value() &&
               stop_point.value() - pos <= (v / 2) + EPS) {
-            step_end          = {.pos = stop_point.value(), .speed = 0.0};
-            stops_within_step = true;
+            // Only if the deceleration suffices to stop there
+            if (stop_point.value() - pos >= (v * v / (2 * d)) - BRAKING_SLACK) {
+              step_end          = {.pos = stop_point.value(), .speed = 0.0};
+              stops_within_step = true;
+            } else {
+              infeasible = true;
+            }
           } else if (v <= d) {
             step_end          = {.pos = pos + (v * v / (2 * d)), .speed = 0.0};
             stops_within_step = true;
-          } else {
+          } else if (feasible(w_lo, BRAKING_SLACK)) {
             w = w_lo;
+          } else {
+            infeasible = true;
           }
         }
       }
       if (!stops_within_step) {
         step_end = {.pos = pos + ((v + w) / 2), .speed = w};
       }
+    }
+    if (infeasible) {
+      continue;
     }
 
     // Braking uniformly from v to 0 takes this fraction of the time step
@@ -320,9 +338,10 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
                              ? gap / v
                              : (std::sqrt((v * v) + (2 * dv * gap)) - v) / dv;
       }
-      m_rear_exit_time  = static_cast<double>(timestep) + tau;
-      m_rear_exit_speed = v + ((step_end.speed - v) * tau);
-      left              = true;
+      m_rear_exit_time = static_cast<double>(timestep) + tau;
+      m_rear_exit_speed =
+          stops_within_step ? step_end.speed : v + ((step_end.speed - v) * tau);
+      left = true;
     } else {
       const auto step_start = static_cast<double>(timestep);
       ++timestep;

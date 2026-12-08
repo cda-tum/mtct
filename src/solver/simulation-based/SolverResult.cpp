@@ -39,8 +39,8 @@ cda_rail::solver::simulation_based::compute_scores(
     if (trajectory.has_value()) {
       const auto last_time =
           static_cast<double>(instance.get_last_timestep(tr));
-      exit_times.emplace_back(
-          trajectory->get_exit_time(instance).value_or(last_time));
+      exit_times.emplace_back(trajectory->get_exit_time(instance).value_or(
+          instance.get_latest_exit_time(tr)));
       for (const auto& arrival : trajectory->get_arrival_times()) {
         tr_stops.emplace_back(arrival.value_or(last_time));
       }

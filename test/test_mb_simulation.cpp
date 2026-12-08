@@ -4,12 +4,14 @@
 #include "probleminstances/GeneralPerformanceOptimizationInstance.hpp"
 #include "solver/simulation-based/GenPOMovingBlockSimulationSolver.hpp"
 #include "solver/simulation-based/RoutingSolution.hpp"
+#include "solver/simulation-based/RoutingSolver.hpp"
 #include "solver/simulation-based/SimulationInstance.hpp"
 #include "solver/simulation-based/SolverResult.hpp"
 #include "solver/simulation-based/TrainTrajectory.hpp"
 #include "solver/simulation-based/TrainTrajectorySet.hpp"
 
 #include "gtest/gtest.h"
+#include <chrono>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -152,6 +154,7 @@ TEST(GenPOMovingBlockSimulationSolver, SimulationInstance) {
   EXPECT_EQ(simulation_instance.get_usable_edges(0), index_set({0}));
   EXPECT_EQ(simulation_instance.get_section_of_edge(0), std::nullopt);
   EXPECT_EQ(simulation_instance.get_track_of_edge(0), 0);
+  EXPECT_DOUBLE_EQ(simulation_instance.get_latest_exit_time(0), 160);
   // Both trains leave 50 s late
   EXPECT_DOUBLE_EQ(simulation_instance.get_objective_upper_bound(), 100);
 
@@ -162,6 +165,16 @@ TEST(GenPOMovingBlockSimulationSolver, SimulationInstance) {
 
   // The deadline of a train is rounded down to a time step
   EXPECT_EQ(SimulationInstance(instance, 50.5).get_last_timestep(0), 160);
+
+  // A train that enters faster than its maximal speed
+  Network    network;
+  const auto v0 = network.add_vertex("v0", VertexType::TTD, 0);
+  const auto v1 = network.add_vertex("v1", VertexType::TTD, 0);
+  network.add_edge(v0, v1, 1000, 10, true);
+  instances::GeneralPerformanceOptimizationInstance too_fast(network);
+  too_fast.add_train("Train1", 100, 10, 1, 1, true, 0, 11, v0, 110, 10, v1, 1);
+  EXPECT_THROW(SimulationInstance(too_fast, 50),
+               exceptions::InvalidInputException);
 }
 
 TEST(GenPOMovingBlockSimulationSolver, SpeedTargets) {
@@ -429,6 +442,31 @@ TEST(GenPOMovingBlockSimulationSolver, NoSolutionWithinTimeLimit) {
                                 strategy(SearchMethod::Greedy), {}, 1, false);
   EXPECT_FALSE(sol.has_solution());
   EXPECT_EQ(sol.get_status(), SolutionStatus::Timeout);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, RejectsInvalidSearchParameters) {
+  const auto               instance = one_edge_instance({0});
+  const SimulationInstance simulation_instance(instance, 50);
+  RoutingSolver            solver(simulation_instance, 42);
+  const SearchLimits limits{.max_stall_time = std::chrono::milliseconds(10)};
+
+  // With these, the local search might not terminate
+  for (const auto& params : {LocalParams{.abort_sampling_range_fraction = 0},
+                             LocalParams{.contraction_coeff = 1}}) {
+    EXPECT_THROW((void)solver.random_local_search(params, limits),
+                 exceptions::InvalidInputException);
+  }
+  // openGA cannot handle these
+  for (const auto& params : {GeneticParams{.population = 5, .n_elite = 6},
+                             GeneticParams{.xover_frac = 0},
+                             GeneticParams{.population = 1, .n_elite = 0}}) {
+    EXPECT_THROW((void)solver.genetic_search(params, false, limits),
+                 exceptions::InvalidInputException);
+  }
+  // A population of one is fine without crossovers
+  EXPECT_NO_THROW((void)solver.genetic_search(
+      {.population = 1, .gen_max = 2, .n_elite = 0, .xover_frac = 0.4}, false,
+      limits));
 }
 
 TEST(GenPOMovingBlockSimulationSolver, NeedsTimeLimitOrStallTime) {

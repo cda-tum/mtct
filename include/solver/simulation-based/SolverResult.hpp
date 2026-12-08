@@ -14,9 +14,10 @@ namespace cda_rail::solver::simulation_based {
  * @brief How good the trajectories of a SolverResult are.
  *
  * The objective is that of the instance, where a train that does not leave
- * the network leaves at its last time step, see
- * SimulationInstance::get_last_timestep, and a missed stop is served at this
- * time step. The trains without a trajectory are not delayed.
+ * the network leaves at its latest exit time, see
+ * SimulationInstance::get_latest_exit_time, and a missed stop is served at its
+ * last time step, see SimulationInstance::get_last_timestep. The trains
+ * without a trajectory are not delayed.
  *
  * The penalty sums up the conflicts between the trains, one plus the remaining
  * route fraction for every train that does not leave, see
