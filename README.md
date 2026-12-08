@@ -39,6 +39,7 @@ For moving block, no layout has to be designed, and the question becomes how to 
 In this case, the times given in the instance are lower bounds only.
 The tool finds routings that minimize a weighted combination of the delays at the stations and when leaving the network.
 They can be obtained by a MILP [[5]](#references) as well as by an A\* search [[8]](#references) on simulated train movements, whose runtime and scalability are improved considerably by time-aware state transitions [[9]](#references).
+In addition, the toolkit includes a heuristic search on a microscopic simulation of the trains, which does not guarantee optimality and is the work of Severin Lochschmidt [[12]](#references).
 
 All of these methods are built on a common problem description and are accessible through a command line app, which also builds and edits the instances they work on.
 The tool is under active development, and more features will follow.
@@ -112,10 +113,11 @@ In addition, each solver is available as a standalone app in `build/apps`, which
 - `rail_vss_generation_timetable_mip_testing` generates minimal VSS layouts for a given timetable using a MILP.
 - `rail_gen_po_moving_block_mip_testing` routes trains optimally under moving block control using a MILP.
 - `rail_gen_po_moving_block_astar_testing` routes trains optimally under moving block control using an A\* search.
+- `rail_gen_po_moving_block_simulation_testing` routes trains heuristically under moving block control by searching decisions of a microscopic simulation.
 
 A solver has the same settings whether it is called through `rail_cli` or through its standalone app.
 Called with `--help` (or `-h`), every app prints the full documentation of all of them, including their default values and their dependencies on each other.
-The following only summarizes the general ideas; for the exact meaning of a setting, please refer to that output, which is included below for the three standalone apps.
+The following only summarizes the general ideas; for the exact meaning of a setting, please refer to that output, which is included below for the four standalone apps.
 Settings that exist in more than one solver use the same names everywhere.
 Every setting has a long name, which is used below, and most of them additionally have a short one.
 
@@ -145,7 +147,7 @@ A trajectory that does not respect the acceleration and deceleration of its trai
 For these trains, which are listed in `trains_violating_dynamics`, the first simulation additionally enforces the exit time.
 The second one only keeps the routes, train orders, and stops of the solution and lets the trains drive greedily as fast as possible.
 The time step of the simulation is given by `--evaluation-dt` and defaults to the time step of the solver.
-The moving block MILP has no time step, so it has to be given there.
+It has to be given for the moving block MILP, which has no time step, and for the simulation-based search, whose time steps of one second are internal.
 
 Hence, the instance _SimpleStation_ can be solved and exported by the following command:
 
@@ -211,7 +213,8 @@ instance station-delay-weight [<w>]     route add / clear / list
 
 network new / load / list / info        solve mb-mip
 network save / reload / close           solve mb-astar
-network rename <new-name>               solve vss-mip
+network rename <new-name>               solve mb-sim
+                                        solve vss-mip
                                         solution evaluate / export
 ```
 
@@ -221,7 +224,7 @@ Keeping the two apart matters because several instances can share one network, s
 `status` marks what has been changed but not saved yet, and `instance reload` and `network reload` read the object back from disk, which is the quickest way out of a mistake.
 `exit` refuses to end a session with unsaved changes and says so; `exit --force` ends it anyway and discards them.
 
-`solve mb-mip`, `solve mb-astar`, and `solve vss-mip` run the solvers described in the following sections, with the settings documented there.
+`solve mb-mip`, `solve mb-astar`, `solve mb-sim`, and `solve vss-mip` run the solvers described in the following sections, with the settings documented there.
 They work on the instance the session holds, including edits that have not been saved, so no `--instance-name` is needed:
 
 ```
@@ -485,12 +488,12 @@ Export Options:
 
 #### Routing on Moving Block Networks
 
-Both moving block apps solve the same problem, namely routing and scheduling the trains such that they are separated by moving block.
+All three moving block apps solve the same problem, namely routing and scheduling the trains such that they are separated by moving block.
 The times given in the instance are lower bounds only, and the objective is to minimize the weighted delays at the stations and when leaving the network.
 Unless `--allow-late-entry` is used, the trains enter the network exactly at their scheduled time.
 A train can stop at the end of every station track and, if a track is at least twice as long as its minimal stop block length, also within it, where it is split into as many equally long blocks as that length allows, e.g., behind another train on the same platform.
-For this, both apps split the station tracks internally, and their solutions refer to the original network.
-The two apps only differ in the method used to solve this problem.
+For this, the MILP and the A\* search split the station tracks internally, and their solutions refer to the original network.
+Apart from that, the apps only differ in the method used to solve this problem.
 
 ##### MILP Based
 
@@ -784,6 +787,141 @@ Export Options:
 
 </details>
 
+##### Simulation Based
+
+The simulation-based search is the work of Severin Lochschmidt, see [[12]](#references), and has been integrated into this toolkit as `rail_gen_po_moving_block_simulation_testing`.
+It searches for such a routing heuristically using a microscopic simulation of the trains.
+Every train is described by speed targets and the directions it takes at switches, from which its trajectory is simulated in time steps of one second.
+The trains are simulated independently of each other, and their conflicts under moving block are penalized.
+`--search-method` chooses how good decisions are searched for: by random sampling (`Random`), by a greedy construction that adds the trains one by one (`Greedy`), or by a genetic algorithm (`Genetic`).
+`RandomLocal`, `Grasp`, and `GeneticLocal` additionally improve the solutions they find by a local search.
+Except for the genetic algorithms, the search runs until the time limit is reached or its best solution has not improved for `--max-stall-time` seconds.
+Only solutions without any conflict are returned, but since the search is heuristic, it can neither prove a solution optimal nor an instance infeasible.
+As in the MILP, `--max-exit-delay` bounds how late a train may leave the network.
+Its default is shorter than the one of the MILP, since the random speed targets are spread over this whole time, so that a long one slows the search down.
+The trains always enter at their scheduled time, which has to be a whole number of seconds, and only stop at the end of a station track.
+
+```commandline
+.\build\apps\rail_gen_po_moving_block_simulation_testing --instance-name SimpleStation --instance-subdirectory atmos2023 --working-directory .\test\data --search-method Grasp --time-limit 60
+```
+
+<details>
+<summary>All settings of <code>rail_gen_po_moving_block_simulation_testing</code></summary>
+
+```commandline
+Moving Block Optimization using a Simulation-Based Search
+
+
+.\build\apps\rail_gen_po_moving_block_simulation_testing [OPTIONS]
+
+
+OPTIONS:
+  -h,     --help              Print this help message and exit
+
+Instance:
+  -n,     --instance-name TEXT REQUIRED
+                              Name of the instance to solve. Will load instance in
+                              working_directory/instances/instance_subdirectory/instance_name.
+  -s,     --instance-subdirectory TEXT REQUIRED
+                              Subdirectory of the instance to solve. Will load instance in
+                              working_directory/instances/instance_subdirectory/instance_name.
+  -d,     --working-directory TEXT REQUIRED
+                              Working directory. Will load instance in
+                              working_directory/instances/instance_subdirectory/instance_name.
+
+Model Parameters:
+  -x,     --max-exit-delay FLOAT:NONNEGATIVE [3600]
+                              Maximal delay (in seconds) with which a train is allowed to leave
+                              the network compared to its scheduled exit time. The random speed
+                              targets are spread over this time, so a long one slows the search
+                              down.
+
+Solver Parameters:
+  -m,     --search-method ENUM:value in {Genetic->4,GeneticLocal->5,Grasp->3,Greedy->2,Random->0,RandomLocal->1} OR {4,5,3,2,0,1} [2]
+                              Search method. Currently supports 'Random', 'RandomLocal',
+                              'Greedy', 'Grasp', 'Genetic', and 'GeneticLocal'.
+          --max-stall-time INT:NONNEGATIVE [10]
+                              Except for the genetic algorithms, the search stops once its best
+                              solution has not improved for this many seconds. 0 disables this,
+                              in which case a time limit is needed.
+          --seed UINT         Seed of the random engine. If unset, the current time is used.
+
+Local Search Parameters:
+          --local-start-fraction FLOAT:FLOAT in [0 - 1] [0.4]
+                              Fraction of the range of every decision by which the local search
+                              perturbs it at first.
+          --local-abort-fraction FLOAT:FLOAT in [0 - 1] [0.001]
+                              The local search stops once the fraction by which it perturbs the
+                              decisions is below this value.
+          --local-contraction FLOAT:FLOAT in [0 - 1] [0.99]
+                              Factor by which the local search shrinks the fraction after a
+                              perturbation that does not improve the solution.
+
+Greedy Parameters:
+          --greedy-train-stall-time INT:POSITIVE [10]
+                              The greedy construction adds the next train once the best routing
+                              of the current one has not improved for this many milliseconds.
+
+Genetic Parameters:
+          --genetic-population UINT:POSITIVE [1000]
+                              Population size of the genetic algorithms.
+          --genetic-generations INT:POSITIVE [100]
+                              Maximal number of generations of the genetic algorithms.
+          --genetic-stall-generations INT:POSITIVE [10]
+                              The genetic algorithms stop once their best solution has not
+                              improved for this many generations.
+          --genetic-elite INT:NONNEGATIVE [10]
+                              Number of the best solutions that the genetic algorithms keep
+                              unchanged in every generation.
+          --genetic-crossover-fraction FLOAT:FLOAT in [0 - 1] [0.7]
+                              Fraction of every generation of the genetic algorithms that is
+                              generated by crossover.
+          --genetic-mutation-rate FLOAT:FLOAT in [0 - 1] [0.1]
+                              Mutation rate of the genetic algorithms.
+          --genetic-multithread
+                              If this flag is set, the genetic algorithms evaluate their
+                              solutions in parallel.
+
+Additional Solving Parameters:
+  -t,     --time-limit INT [-1]
+                              Time limit in seconds for the solver to run. No limit if
+                              negative.
+  -v,     --verbose, --debug  Whether to output debug information during the solving process.
+                              Default: no debug output.
+
+Export Options:
+  -o,     --export-solution Needs: --solution-export-subdirectory Excludes: --export-solution-and-instance
+                              Export the solution.
+  -i,     --export-solution-and-instance Needs: --solution-export-subdirectory Excludes: --export-solution
+                              Export the solution and the instance.
+  -b,     --export-working-directory TEXT: Needs: --export-solution or --export-solution-and-instance
+                              Working directory for exporting solutions. If unset, the normal
+                              working directory is used.
+  -e,     --solution-export-subdirectory TEXT: Needs: --export-solution or --export-solution-and-instance
+                              Subdirectory to export the solution to. Will be created in
+                              export_working_directory/solutions/solution_subdirectory/instance_subdirectory/instance_name-parameters.
+  -p,     --parameter-identifier TEXT Excludes: --generate-parameter-identifier
+                              Optional identifier to distinguish different parameterizations of
+                              the same instance. Will be appended to the instance name in the
+                              export path as instance_name-parameter_identifier. If empty, no
+                              parameter identifier will be appended
+  -g,     --generate-parameter-identifier Excludes: --parameter-identifier
+                              Whether to automatically generate a parameter identifier based on
+                              the parameter settings. If set, the parameter identifier will be
+                              a short hash of all parameter values, which are stored in
+                              solver_data.json. Otherwise the identifier has to be set
+                              explicitly if it should not remain empty.
+          --evaluate : Needs: --export-solution or --export-solution-and-instance Needs: --evaluation-dt
+                              Evaluate the solution before exporting it, i.e., simulate its
+                              decisions in detail, and include the resulting delays in the
+                              export.
+          --evaluation-dt FLOAT:POSITIVE Needs: --evaluate
+                              Time step (dt) of the evaluation in seconds. If unset, the time
+                              step of the solver is used, if it has one.
+```
+
+</details>
+
 #### Access via C++
 
 Additionally, one can call the public methods to create, save, load, and solve respective instances in C++ directly.
@@ -816,3 +954,5 @@ If you have any questions, feel free to contact us via etcs.cda@xcit.tum.de or b
 [[10]](https://www.gurobi.com) Gurobi Optimization, LLC. **"Gurobi Optimizer Reference Manual"**. 2026
 
 [11] Sebastian Ludwig. **"Event-Based Simulation of Modern Railway Networks"**. Unpublished bachelor's thesis, Technical University of Munich, 2026
+
+[[12]](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf) Severin Lochschmidt and Stefan Engels and Robert Wille. **"Towards Optimal Train Routing Using Microscopic Simulation on Moving Block Controlled Networks"**. Conference on Computer Science and Intelligence Systems (FedCSIS), 2025 ([doi](https://doi.org/10.15439/2025F9112), [pdf](https://www.cda.cit.tum.de/files/eda/2025_fedcsis_towards-optimal-train-routing-using-microscopic-simulation-on-mb-networks.pdf))

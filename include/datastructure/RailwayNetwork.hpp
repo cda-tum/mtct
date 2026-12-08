@@ -2121,21 +2121,6 @@ public:
   [[nodiscard]] std::vector<std::vector<double>>
   all_edge_pairs_shortest_paths() const;
 
-  /**
-   * @brief Computes the shortest-path distance matrix between all vertex
-   *        pairs using the Floyd–Warshall algorithm, where every edge can be
-   *        traversed in both directions.
-   *
-   * Successor relations are ignored, so that the result is the distance of
-   * two points in the network regardless of how a train could move between
-   * them. Entries where no path exists are set to `INF`.
-   *
-   * @return `n x n` symmetric distance matrix, where `n` is the number of
-   *         vertices.
-   */
-  [[nodiscard]] std::vector<std::vector<double>>
-  all_vertex_pairs_shortest_paths_undirected() const;
-
 private:
   /**
    * @brief Dijkstra-based shortest path from a single source edge to a single

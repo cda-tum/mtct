@@ -1076,36 +1076,6 @@ cda_rail::Network::all_edge_pairs_shortest_paths() const {
   return dist;
 }
 
-std::vector<std::vector<double>>
-cda_rail::Network::all_vertex_pairs_shortest_paths_undirected() const {
-  const size_t                     n = number_of_vertices();
-  std::vector<std::vector<double>> dist(n, std::vector<double>(n, INF));
-
-  for (size_t v = 0; v < n; ++v) {
-    dist.at(v).at(v) = 0;
-  }
-  for (const auto& edge : m_edges) {
-    dist.at(edge.source).at(edge.target) =
-        std::min(edge.length, dist.at(edge.source).at(edge.target));
-    dist.at(edge.target).at(edge.source) =
-        std::min(edge.length, dist.at(edge.target).at(edge.source));
-  }
-
-  // Floyd-Warshall
-  for (size_t k = 0; k < n; ++k) {
-    for (size_t i = 0; i < n; ++i) {
-      if (dist.at(i).at(k) == INF) {
-        continue;
-      } // minor optimization
-      for (size_t j = 0; j < n; ++j) {
-        dist.at(i).at(j) =
-            std::min(dist.at(i).at(k) + dist.at(k).at(j), dist.at(i).at(j));
-      }
-    }
-  }
-  return dist;
-}
-
 std::optional<double> cda_rail::Network::shortest_path_helper(
     size_t source_edge_id, size_t target_id, bool target_is_edge,
     bool include_first_edge, bool use_minimal_time, double max_v) const {

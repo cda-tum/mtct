@@ -1086,7 +1086,7 @@ public:
   /**
    * @brief Sets the lower bound of the objective value of the solution.
    *
-   * @param new_obj The lower bound.
+   * @param new_lb The lower bound.
    */
   void set_lower_bound(double new_lb) { m_lb = new_lb; };
   /**

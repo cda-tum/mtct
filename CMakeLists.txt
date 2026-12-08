@@ -101,6 +101,14 @@ check_submodule_present("json")
 check_submodule_present("tinyxml2")
 check_submodule_present("cli11")
 check_submodule_present("plog")
+# openGA is header-only and has no CMakeLists.txt
+if(NOT EXISTS "${PROJECT_SOURCE_DIR}/extern/openGA/src/openGA.hpp")
+  message(
+    FATAL_ERROR
+      "openGA submodule not cloned properly. \
+      Please run `git submodule update --init --recursive` \
+      from the main project directory")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 

@@ -36,16 +36,18 @@ package_add_test(
   ${CMAKE_CURRENT_SOURCE_DIR}/test_solution_evaluation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_mb_astar.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_mb_astar_completion.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/test_mb_simulation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/test_cli.cpp)
 
 # Cheap smoke tests for the command line apps: printing the help text exercises every option definition, including the
 # dependencies between them, and calling a solver app without arguments has to fail because of the required instance
 # options.
-foreach(app_name gen_po_moving_block_astar_testing gen_po_moving_block_mip_testing vss_generation_timetable_mip_testing
-                 cli)
+foreach(app_name gen_po_moving_block_astar_testing gen_po_moving_block_mip_testing
+                 gen_po_moving_block_simulation_testing vss_generation_timetable_mip_testing cli)
   add_test(NAME ${app_name}_help COMMAND ${PROJECT_NAME}_${app_name} --help)
 endforeach()
-foreach(app_name gen_po_moving_block_astar_testing gen_po_moving_block_mip_testing vss_generation_timetable_mip_testing)
+foreach(app_name gen_po_moving_block_astar_testing gen_po_moving_block_mip_testing
+                 gen_po_moving_block_simulation_testing vss_generation_timetable_mip_testing)
   add_test(NAME ${app_name}_requires_instance COMMAND ${PROJECT_NAME}_${app_name})
   set_tests_properties(${app_name}_requires_instance PROPERTIES WILL_FAIL TRUE)
 endforeach()
