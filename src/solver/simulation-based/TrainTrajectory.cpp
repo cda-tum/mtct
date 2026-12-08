@@ -243,9 +243,6 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
       // the braking for the restrictions holds up to tol
       const auto feasible = [&](double w, double tol) {
         const auto new_pos = pos + ((v + w) / 2);
-        if (w > train.get_max_speed() + EPS) {
-          return false;
-        }
         for (size_t i = first_section;
              i < sections.size() && sections.at(i).start < new_pos - EPS; ++i) {
           if (w > sections.at(i).max_speed + EPS) {

@@ -52,6 +52,13 @@ foreach(app_name gen_po_moving_block_astar_testing gen_po_moving_block_mip_testi
   set_tests_properties(${app_name}_requires_instance PROPERTIES WILL_FAIL TRUE)
 endforeach()
 
+# One short run of the simulation-based app reaches the rest of main(). The genetic search with debug output also logs
+# every generation.
+add_test(NAME gen_po_moving_block_simulation_testing_solves
+         COMMAND ${PROJECT_NAME}_gen_po_moving_block_simulation_testing -n GeneralSingleTrackCorridor3Trains -s gen-po
+                 -d "${CMAKE_CURRENT_SOURCE_DIR}/data" -t 2 --seed 42 -m Genetic --genetic-population 10 -v)
+set_tests_properties(gen_po_moving_block_simulation_testing_solves PROPERTIES TIMEOUT 60)
+
 # The interactive app reads commands until it is told to stop, so it has to be checked that it actually does stop. The
 # command behind the 'exit' would be echoed before it is run, so its name appearing in the output means the session
 # continued; that check does not depend on what the test runner does with standard input. The timeout turns a session

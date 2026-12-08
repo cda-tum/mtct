@@ -175,6 +175,12 @@ TEST(GenPOMovingBlockSimulationSolver, SimulationInstance) {
   too_fast.add_train("Train1", 100, 10, 1, 1, true, 0, 11, v0, 110, 10, v1, 1);
   EXPECT_THROW(SimulationInstance(too_fast, 50),
                exceptions::InvalidInputException);
+
+  // Reverse edges of different lengths
+  auto uneven = one_edge_instance({0});
+  uneven.get_editable_network().add_edge(1, 0, 999, 10, true);
+  EXPECT_THROW(SimulationInstance(uneven, 50),
+               exceptions::InvalidInputException);
 }
 
 TEST(GenPOMovingBlockSimulationSolver, SpeedTargets) {
@@ -288,6 +294,94 @@ TEST(GenPOMovingBlockSimulationSolver, TrajectoryStopsAtExitWithoutSpeed) {
   const TrainTrajectory trajectory(simulation_instance, 0, full_speed());
   ASSERT_TRUE(trajectory.get_rear_exit_time().has_value());
   EXPECT_NEAR(trajectory.get_rear_exit_time().value(), 115, 1e-6);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, TrajectoryEndsInDeadEnd) {
+  // The first switch direction passes the exit at b and leads around the loop
+  // a -> b -> c -> a, after which the route cannot continue
+  Network    network;
+  const auto v0   = network.add_vertex("v0", VertexType::TTD, 0);
+  const auto a    = network.add_vertex("a", VertexType::TTD, 0);
+  const auto b    = network.add_vertex("b", VertexType::TTD, 0);
+  const auto c    = network.add_vertex("c", VertexType::TTD, 0);
+  const auto v1   = network.add_vertex("v1", VertexType::TTD, 0);
+  const auto v0_a = network.add_edge(v0, a, 100, 10, true);
+  const auto a_b  = network.add_edge(a, b, 100, 10, true);
+  const auto b_c  = network.add_edge(b, c, 100, 10, true);
+  const auto c_a  = network.add_edge(c, a, 100, 10, true);
+  const auto b_v1 = network.add_edge(b, v1, 100, 10, true);
+  network.add_successor(v0_a, a_b);
+  network.add_successor(a_b, b_c);
+  network.add_successor(a_b, b_v1);
+  network.add_successor(b_c, c_a);
+  network.add_successor(c_a, a_b);
+  instances::GeneralPerformanceOptimizationInstance instance(network);
+  instance.add_train("Train1", 10, 10, 1, 1, true, 0, 0, v0, 100, 10, v1, 1);
+  const SimulationInstance simulation_instance(instance, 100);
+
+  const TrainTrajectory trajectory(simulation_instance, 0, full_speed());
+  EXPECT_EQ(trajectory.get_edges(), index_vector({v0_a, a_b, b_c, c_a}));
+  EXPECT_FALSE(trajectory.reaches_exit());
+  EXPECT_EQ(trajectory.remaining_route_fraction(simulation_instance), 1);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, TrajectoryNeedsAnEdgeToEnter) {
+  // The only edge leads to the entry vertex
+  auto instance = one_edge_instance({0});
+  instance.editable_schedule(0).set_entry_vertex(1);
+  instance.editable_schedule(0).set_exit_vertex(0);
+  const SimulationInstance simulation_instance(instance, 50);
+  EXPECT_THROW(TrainTrajectory(simulation_instance, 0, full_speed()),
+               exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, TrajectoryThatCannotBrakeDoesNotLeave) {
+  // Entering with 10 m/s, the train cannot keep a speed limit of 5 m/s
+  auto too_fast = one_edge_instance({0});
+  too_fast.get_editable_network().change_edge_max_speed(0, 5);
+  const SimulationInstance too_fast_simulation(too_fast, 50);
+  EXPECT_FALSE(TrainTrajectory(too_fast_simulation, 0, full_speed())
+                   .get_rear_exit_time()
+                   .has_value());
+
+  // A train of 1 m entering with 10 m/s cannot stop at the exit vertex 3 m
+  // ahead
+  Network    network;
+  const auto v0 = network.add_vertex("v0", VertexType::TTD, 0);
+  const auto v1 = network.add_vertex("v1", VertexType::TTD, 0);
+  network.add_edge(v0, v1, 3, 10, true);
+  instances::GeneralPerformanceOptimizationInstance too_close(network);
+  too_close.add_train("Train1", 1, 10, 1, 1, true, 0, 10, v0, 110, 0, v1, 1);
+  const SimulationInstance too_close_simulation(too_close, 50);
+  EXPECT_FALSE(TrainTrajectory(too_close_simulation, 0, full_speed())
+                   .get_rear_exit_time()
+                   .has_value());
+}
+
+TEST(GenPOMovingBlockSimulationSolver,
+     TrajectoryBrakesForSpeedLimitAtLowSpeed) {
+  // The train decelerates with 5 m/s^2, i.e., it can stop within a time step
+  // from its maximal speed of 4 m/s, and the speed limit drops to 1 m/s at
+  // 100 m
+  Network    network;
+  const auto v0    = network.add_vertex("v0", VertexType::TTD, 0);
+  const auto v1    = network.add_vertex("v1", VertexType::TTD, 0);
+  const auto v2    = network.add_vertex("v2", VertexType::TTD, 0);
+  const auto v0_v1 = network.add_edge(v0, v1, 100, 4, true);
+  const auto v1_v2 = network.add_edge(v1, v2, 100, 1, true);
+  network.add_successor(v0_v1, v1_v2);
+  instances::GeneralPerformanceOptimizationInstance instance(network);
+  instance.add_train("Train1", 1, 4, 1, 5, true, 0, 4, v0, 50, 1, v2, 1);
+  const SimulationInstance simulation_instance(instance, 500);
+
+  const TrainTrajectory trajectory(simulation_instance, 0, full_speed());
+  ASSERT_TRUE(trajectory.get_rear_exit_time().has_value());
+  for (size_t t = trajectory.get_first_timestep();
+       t <= trajectory.get_last_timestep(); ++t) {
+    if (trajectory.get_position(t) > 100 + 1e-6) {
+      EXPECT_LE(trajectory.get_speed(t), 1 + 1e-6) << t;
+    }
+  }
 }
 
 TEST(GenPOMovingBlockSimulationSolver,
@@ -442,6 +536,21 @@ TEST(GenPOMovingBlockSimulationSolver, NoSolutionWithinTimeLimit) {
                                 strategy(SearchMethod::Greedy), {}, 1, false);
   EXPECT_FALSE(sol.has_solution());
   EXPECT_EQ(sol.get_status(), SolutionStatus::Timeout);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, DefaultSettingsOnLoadedInstance) {
+  GenPOMovingBlockSimulationSolver solver("GeneralSingleTrackCorridor3Trains",
+                                          "gen-po", "./data");
+  EXPECT_NO_THROW((void)solver.solve(1, false, false));
+}
+
+TEST(GenPOMovingBlockSimulationSolver, RejectsInconsistentInstance) {
+  // The service at the station ends after the scheduled exit
+  auto instance = station_instance();
+  instance.editable_schedule(0).set_exit_time(50);
+  GenPOMovingBlockSimulationSolver solver(instance);
+  EXPECT_THROW((void)solver.solve({}, {}, {}, 1, false),
+               exceptions::ConsistencyException);
 }
 
 TEST(GenPOMovingBlockSimulationSolver, RejectsInvalidSearchParameters) {

@@ -14,6 +14,7 @@
 #include <optional>
 #include <plog/Log.h>
 #include <string>
+#include <utility>
 #include <vector>
 
 cda_rail::instances::SolGeneralPerformanceOptimizationInstance
@@ -29,6 +30,9 @@ cda_rail::solver::simulation_based::GenPOMovingBlockSimulationSolver::solve(
     throw exceptions::ConsistencyException("Instance is inconsistent.");
   }
 
+  // Rejects an unknown search method before anything else
+  const auto method_name =
+      search_method_to_string(solver_strategy_input.search_method);
   const SimulationInstance simulation_instance(
       get_instance(), model_detail_input.max_exit_delay);
   const auto seed = solver_strategy_input.seed.value_or(static_cast<uint32_t>(
@@ -46,9 +50,7 @@ cda_rail::solver::simulation_based::GenPOMovingBlockSimulationSolver::solve(
   }
 
   m_model_created = std::chrono::high_resolution_clock::now();
-  PLOGI << "Starting "
-        << search_method_to_string(solver_strategy_input.search_method)
-        << " search with seed " << seed;
+  PLOGI << "Starting " << method_name << " search with seed " << seed;
 
   const auto result = [&] {
     switch (solver_strategy_input.search_method) {
@@ -71,7 +73,8 @@ cda_rail::solver::simulation_based::GenPOMovingBlockSimulationSolver::solve(
       return routing_solver.genetic_search(solver_strategy_input.genetic_params,
                                            true, limits);
     }
-    throw exceptions::ConsistencyException("Unknown search method");
+    // search_method_to_string has rejected every other value
+    std::unreachable();
   }();
   m_model_solved = std::chrono::high_resolution_clock::now();
 
@@ -114,8 +117,6 @@ cda_rail::solver::simulation_based::GenPOMovingBlockSimulationSolver::solve(
     PLOGI << "No feasible solution found.";
   }
 
-  const auto method_name =
-      search_method_to_string(solver_strategy_input.search_method);
   const auto evaluations = static_cast<int>(routing_solver.get_evaluations());
   export_general_solution(
       sol_object, solution_settings_input,
