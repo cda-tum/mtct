@@ -86,12 +86,16 @@ void cda_rail::solver::simulation_based::TrainTrajectorySet::insert_or_assign(
   m_trajectories.at(tr) = std::move(trajectory);
 }
 
+// Computes the total collision penalty for a set of simulated train trajectories.
+// The penalty is based on overlapping resource usage (vertices/tracks) over time.
 size_t cda_rail::solver::simulation_based::collision_penalty(
     const SimulationInstance& instance,
     const TrainTrajectorySet& trajectories) {
   const auto& gpoi    = instance.get_instance();
   const auto& network = gpoi.get_const_network();
 
+  // Phase 1: Build vertex blocking intervals induced by each train trajectory.
+  // These blocks model headway occupancy at entry/exit vertices.
   std::vector<VertexBlock> vertex_blocks;
   std::optional<size_t>    first_timestep;
   size_t                   last_timestep = 0;
@@ -101,6 +105,7 @@ size_t cda_rail::solver::simulation_based::collision_penalty(
       const auto& schedule = gpoi.get_const_schedule(tr);
       const auto  entry_time =
           static_cast<double>(trajectory->get_first_timestep());
+      // Entry vertex is blocked from train appearance until headway expires.
       vertex_blocks.push_back({
           .vertex = schedule.get_entry_vertex(),
           .from   = entry_time,
@@ -111,6 +116,7 @@ size_t cda_rail::solver::simulation_based::collision_penalty(
       const auto rear_exit_time = trajectory->get_rear_exit_time();
       const auto exit_time      = trajectory->get_exit_time(instance);
       if (rear_exit_time.has_value() && exit_time.has_value()) {
+        // Exit vertex is blocked from rear arrival at exit until headway expires.
         vertex_blocks.push_back({
             .vertex = schedule.get_exit_vertex(),
             .from   = rear_exit_time.value(),
@@ -119,6 +125,7 @@ size_t cda_rail::solver::simulation_based::collision_penalty(
             .train  = tr,
         });
       }
+      // Track global timestep bounds to limit conflict evaluation to active horizon.
       first_timestep =
           std::min(first_timestep.value_or(trajectory->get_first_timestep()),
                    trajectory->get_first_timestep());
