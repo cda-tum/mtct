@@ -1,18 +1,28 @@
-#include "Definitions.hpp"
-#include "VSSModel.hpp"
+#include "CLI/CLI.hpp"
+#include "options_common.hpp"
+#include "options_vss_mip.hpp"
 #include "plog/Init.h"
 #include "plog/Logger.h"
 #include "plog/Severity.h"
+#include "probleminstances/GeneralPerformanceOptimizationInstance.hpp"
 #include "solver/mip-based/VSSGenTimetableSolver.hpp"
 
-#include <cstdlib>
-#include <gsl/span>
 #include <plog/Appenders/ColorConsoleAppender.h>
 #include <plog/Formatters/TxtFormatter.h>
 #include <plog/Log.h>
-#include <string>
 
-// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+// This app covers both VSS generation solvers, namely VSSGenTimetableSolver
+// and VSSGenTimetableSolverWithMovingBlockInformation. The latter is used as
+// soon as -m (--moving-block-solution-subdirectory) is given; in that case a
+// previously obtained moving block solution is loaded in addition to the
+// instance itself and the routes of the instance are superseded by the routes
+// of that solution.
+//
+// Every option of this app is defined in apps/cli/options_vss_mip.hpp, so that
+// the 'solve vss-mip' subcommand of rail_cli offers the very same settings and
+// the two cannot drift apart.
+
+// NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,readability-inconsistent-ifelse-braces,cppcoreguidelines-pro-bounds-array-to-pointer-decay,bugprone-exception-escape)
 
 int main(int argc, char** argv) {
   // Only log to console using std::cerr and std::cout respectively unless
@@ -22,76 +32,77 @@ int main(int argc, char** argv) {
     plog::init(plog::debug, &console_appender);
   }
 
-  if (argc < 11 || argc > 12) {
-    PLOGE << "Expected 10 or 11 arguments, got " << argc - 1;
-    std::exit(-1);
-  }
+  CLI::App app{"VSS Generation Optimization using a MIP"};
+  argv = app.ensure_utf8(argv);
+  app.option_defaults()->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
-  auto args = gsl::span<char*>(argv, argc);
+  cda_rail::cli::InstanceSettings instance_settings;
+  cda_rail::cli::VssMipSettings   settings;
+  cda_rail::cli::add_instance_options(app, instance_settings);
+  cda_rail::cli::add_vss_mip_options(app, settings);
 
-  const std::string                                  model_name    = args[1];
-  const std::string                                  instance_path = args[2];
-  cda_rail::solver::mip_based::VSSGenTimetableSolver solver(instance_path);
+  CLI11_PARSE(app, argc, argv);
 
-  PLOGI << "Instance " << model_name << " loaded at " << instance_path;
+  cda_rail::cli::finalize_vss_mip_settings(settings);
 
-  const int         delta_t                  = std::stoi(args[3]);
-  const bool        fix_routes               = std::stoi(args[4]) != 0;
-  const bool        discretize_vss_positions = std::stoi(args[5]) != 0;
-  const bool        include_train_dynamics   = std::stoi(args[6]) != 0;
-  const bool        include_braking_curves   = std::stoi(args[7]) != 0;
-  const bool        use_pwl                  = std::stoi(args[8]) != 0;
-  const bool        use_schedule_cuts        = std::stoi(args[9]) != 0;
-  const int         timeout                  = std::stoi(args[10]);
-  const std::string output_path              = (argc == 12 ? args[11] : "");
+  // ----------------------
+  // PRINT SETTINGS
+  // ----------------------
 
-  PLOGI << "Solving instance " << model_name
-        << " with the following parameters:";
-  PLOGI << "   delta_t: " << delta_t;
-  if (fix_routes) {
-    PLOGI << "   routes are fixed";
-  }
-  if (discretize_vss_positions) {
-    PLOGI << "   the graph is preprocessed";
-  }
-  if (include_train_dynamics) {
-    PLOGI << "   acceleration and deceleration are included";
-  }
-  if (include_braking_curves) {
-    PLOGI << "   braking distance is included";
-  }
-  if (use_pwl) {
-    PLOGI << "   piecewise linear functions are used";
-  }
-  if (use_schedule_cuts) {
-    PLOGI << "   schedule cuts are used";
-  }
-  PLOGI << "   timeout: " << timeout << "s";
+  PLOGD << "The following parameters were passed:";
+  cda_rail::cli::log_instance_settings(instance_settings);
+  cda_rail::cli::log_vss_mip_settings(settings,
+                                      instance_settings.working_directory);
 
-  const std::string file_name =
-      model_name + "_" + std::to_string(delta_t) + "_" +
-      std::to_string(static_cast<int>(fix_routes)) + "_" +
-      std::to_string(static_cast<int>(discretize_vss_positions)) + "_" +
-      std::to_string(static_cast<int>(include_train_dynamics)) + "_" +
-      std::to_string(static_cast<int>(include_braking_curves)) + "_" +
-      std::to_string(static_cast<int>(use_pwl)) + "_" +
-      std::to_string(static_cast<int>(use_schedule_cuts)) + "_" +
-      std::to_string(timeout);
+  const auto model_settings  = cda_rail::cli::vss_mip_model_settings(settings);
+  const auto solver_strategy = cda_rail::cli::vss_mip_solver_strategy(settings);
+  const auto solution_settings = cda_rail::cli::vss_mip_solution_settings(
+      settings, instance_settings.working_directory);
 
-  const cda_rail::vss::Model vss_model =
-      discretize_vss_positions
-          ? cda_rail::vss::Model(cda_rail::vss::ModelType::Discrete,
-                                 {&cda_rail::vss::functions::uniform})
-          : cda_rail::vss::Model(cda_rail::vss::ModelType::Continuous);
+  // --------------
+  // SOLVE
+  // --------------
 
-  // NOLINTNEXTLINE(clang-diagnostic-unused-result)
-  solver.solve(
-      {delta_t, fix_routes, include_train_dynamics, include_braking_curves},
-      {vss_model, use_pwl, use_schedule_cuts},
-      {false, cda_rail::OptimalityStrategy::Optimal},
-      {false, cda_rail::ExportOption::ExportSolutionWithInstance, file_name,
-       output_path},
-      timeout, true);
+  PLOGI << "Solving...";
+
+  auto const solution =
+      [&] -> cda_rail::instances::SolVSSGeneralPerformanceOptimizationInstance {
+    if (settings.use_moving_block_information()) {
+      const cda_rail::instances::GeneralPerformanceOptimizationInstance
+          instance(instance_settings.instance_name,
+                   instance_settings.instance_subdirectory,
+                   instance_settings.working_directory);
+      cda_rail::instances::SolGeneralPerformanceOptimizationInstance
+          moving_block_solution(instance);
+      moving_block_solution.load_solution(
+          settings.moving_block_working_directory.value_or(
+              instance_settings.working_directory),
+          settings.moving_block_solution_subdirectory,
+          settings.moving_block_parameter_identifier);
+
+      cda_rail::solver::mip_based::
+          VSSGenTimetableSolverWithMovingBlockInformation solver(
+              moving_block_solution);
+
+      return solver.solve(cda_rail::cli::vss_mip_model_detail_mb(settings),
+                          model_settings, solver_strategy, solution_settings,
+                          settings.solving.time_limit,
+                          settings.solving.debug_output, true);
+    }
+
+    cda_rail::solver::mip_based::VSSGenTimetableSolver solver(
+        instance_settings.instance_name,
+        instance_settings.instance_subdirectory,
+        instance_settings.working_directory);
+
+    return solver.solve(cda_rail::cli::vss_mip_model_detail(settings),
+                        model_settings, solver_strategy, solution_settings,
+                        settings.solving.time_limit,
+                        settings.solving.debug_output, true);
+  }();
+
+  cda_rail::cli::log_solution_status(solution.get_status(), solution.get_obj());
+  cda_rail::cli::log_solution_evaluation(solution);
 }
 
-// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-array-to-pointer-decay)
+// NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,readability-inconsistent-ifelse-braces,cppcoreguidelines-pro-bounds-array-to-pointer-decay,bugprone-exception-escape)

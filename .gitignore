@@ -17,7 +17,6 @@ bin/
 build/
 develop-eggs/
 dist/
-results/
 eggs/
 lib/
 lib64/
@@ -36,6 +35,7 @@ coverage.xml
 htmlcov
 
 docs/_build
+docs/doxygen
 
 .env
 .venv
@@ -49,4 +49,9 @@ venv.bak/
 .mypy_cache/
 
 gurobi*
+!.github/gurobi_version.json
+!.github/workflows/gurobi-auto-update.yml
 test/ras-datasets/
+.github/copilot-instructions.md
+test/cmake_test_discovery_*.json
+/plans/

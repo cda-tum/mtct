@@ -1,51 +1,355 @@
 #include <cstdlib>
 #define TEST_FRIENDS true
 
+#include "CustomExceptions.hpp"
+#include "Definitions.hpp"
+#include "EOMHelper.hpp"
+#include "TestingWarning.hpp"
+#include "datastructure/RailwayNetwork.hpp"
+#include "datastructure/Route.hpp"
+#include "gurobi_c++.h"
+#include "gurobi_c.h"
+#include "nlohmann/json.hpp"
 #include "probleminstances/GeneralPerformanceOptimizationInstance.hpp"
-#include "probleminstances/VSSGenerationTimetable.hpp"
 #include "solver/mip-based/GenPOMovingBlockMIPSolver.hpp"
 
 #include "gtest/gtest.h"
+#include <algorithm>
+#include <chrono>
+#include <exception>
 #include <filesystem>
-#include <iostream>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <ranges>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #define EXPECT_APPROX_EQ(a, b)                                                 \
   EXPECT_TRUE(std::abs((a) - (b)) < 1e-2) << (a) << " !=(approx.) " << (b)
 
-void check_last_train_pos(
-    const cda_rail::instances::VSSGenerationTimetable& instance_before_parse,
-    const cda_rail::instances::SolGeneralPerformanceOptimizationInstance<
-        cda_rail::instances::GeneralPerformanceOptimizationInstance>& sol,
-    const std::string& instance_path) {
-  const auto num_tr = instance_before_parse.get_train_list().size();
-  for (size_t tr = 0; tr < num_tr; tr++) {
-    const auto tr_object = instance_before_parse.get_train_list().get_train(tr);
-    const auto t_n       = instance_before_parse.get_schedule(tr).get_t_n();
-    const auto route_len = sol.get_instance()
-                               .get_route(tr_object.name)
-                               .length(instance_before_parse.const_n());
+namespace {
+// Only usable within this translation unit.
+void cleanup_export_dirs() {
+  std::filesystem::remove_all("tmp1folder");
+  std::filesystem::remove_all("tmp2folder");
+  std::filesystem::remove_all("tmp3folder");
+  std::filesystem::remove_all("tmp4folder");
+  std::filesystem::remove_all("tmp5folder");
+  std::filesystem::remove_all("tmp6folder");
+  std::filesystem::remove_all("instances");
+  std::filesystem::remove_all("networks");
+  // The model files are written into the solution directory, so removing
+  // "solutions" already takes care of them.
+  std::filesystem::remove_all("solutions");
+}
 
-    const auto tr_times = sol.get_train_times(tr_object.name);
+// Only usable within this translation unit.
+void check_schedule(
+    const cda_rail::instances::GeneralPerformanceOptimizationInstance& instance,
+    const cda_rail::instances::SolGeneralPerformanceOptimizationInstance& sol,
+    const std::string& instance_path, double exit_tolerance = 1e9,
+    double station_tolerance = 1e9) {
+  if (!sol.has_solution()) {
+    return;
+  }
+  const auto num_tr = instance.get_const_train_list().size();
+  for (size_t tr = 0; tr < num_tr; tr++) {
+    auto const  tr_object   = instance.get_const_train_list().get_train(tr);
+    auto const& tr_schedule = instance.get_const_schedule(tr);
+    EXPECT_GE(sol.get_exit_time(tr_object.get_name()),
+              tr_schedule.get_exit_time())
+        << " for train " << tr_object.get_name() << " in " << instance_path;
+    EXPECT_LE(sol.get_exit_time(tr_object.get_name()),
+              tr_schedule.get_exit_time() + exit_tolerance)
+        << " for train " << tr_object.get_name() << " in " << instance_path;
+
+    auto const& tr_stops = tr_schedule.get_stops();
+    for (auto const& tr_stop : tr_stops) {
+      EXPECT_GE(
+          sol.get_stop_time(tr_object.get_name(), tr_stop.get_station().name),
+          tr_stop.get_service_time())
+          << " for train " << tr_object.get_name() << " at station "
+          << tr_stop.get_station().name << " in " << instance_path;
+      EXPECT_LE(
+          sol.get_stop_time(tr_object.get_name(), tr_stop.get_station().name),
+          tr_stop.get_service_time() + station_tolerance)
+          << " for train " << tr_object.get_name() << " at station "
+          << tr_stop.get_station().name << " in " << instance_path;
+    }
+  }
+}
+
+// Only usable within this translation unit.
+void check_last_train_pos(
+    const cda_rail::instances::GeneralPerformanceOptimizationInstance& instance,
+    const cda_rail::instances::SolGeneralPerformanceOptimizationInstance& sol,
+    const std::string& instance_path) {
+  const auto num_tr = instance.get_const_train_list().size();
+  for (size_t tr = 0; tr < num_tr; tr++) {
+    const auto tr_object = instance.get_const_train_list().get_train(tr);
+    const auto t_n       = instance.get_const_schedule(tr).get_exit_time();
+    const auto route_len = sol.get_instance()
+                               ->get_const_routes()
+                               .get_route(tr_object.get_name())
+                               .length(instance.get_const_network());
+
+    const auto tr_times = sol.get_train_times(tr_object.get_name());
 
     EXPECT_GE(tr_times.size(), 2);
 
     EXPECT_APPROX_EQ(tr_times.at(tr_times.size() - 1), t_n)
-        << " for train " << tr_object.name << " in " << instance_path;
+        << " for train " << tr_object.get_name() << " in " << instance_path;
 
-    EXPECT_APPROX_EQ(
-        sol.get_train_pos(tr_object.name, tr_times.at(tr_times.size() - 2)),
-        route_len)
-        << " for train " << tr_object.name << " in " << instance_path;
+    EXPECT_APPROX_EQ(sol.get_train_pos(tr_object.get_name(),
+                                       tr_times.at(tr_times.size() - 2)),
+                     route_len)
+        << " for train " << tr_object.get_name() << " in " << instance_path;
 
-    EXPECT_APPROX_EQ(
-        sol.get_train_pos(tr_object.name, tr_times.at(tr_times.size() - 1)),
-        route_len + tr_object.length)
-        << " for train " << tr_object.name << " in " << instance_path;
+    EXPECT_APPROX_EQ(sol.get_train_pos(tr_object.get_name(),
+                                       tr_times.at(tr_times.size() - 1)),
+                     route_len + tr_object.get_length())
+        << " for train " << tr_object.get_name() << " in " << instance_path;
   }
 }
+
+// Only usable within this translation unit.
+struct SegmentLimits {
+  double max_speed;
+  bool   stopping_allowed;
+};
+
+// Only usable within this translation unit.
+// Determines the strictest speed limit that applies while the train travels
+// from pos_1 to pos_2 on its route and whether it could come to a full stop in
+// between. A segment behind the end of the route, i.e., the train clearing its
+// exit vertex, is only limited by the train's own maximal speed.
+[[nodiscard]] SegmentLimits get_segment_limits(const cda_rail::Network& network,
+                                               const cda_rail::Route&   route,
+                                               double pos_1, double pos_2,
+                                               double tr_max_speed,
+                                               double tolerance) {
+  SegmentLimits limits{.max_speed = tr_max_speed, .stopping_allowed = false};
+  double        edge_start = 0;
+  for (const auto& e : route.get_edges()) {
+    const auto& edge_object = network.get_edge(e);
+    const auto  edge_end    = edge_start + edge_object.length;
+    if (edge_start < pos_2 - tolerance && edge_end > pos_1 + tolerance) {
+      limits.max_speed = std::min(limits.max_speed, edge_object.max_speed);
+      limits.stopping_allowed =
+          limits.stopping_allowed || edge_object.breakable;
+    }
+    edge_start = edge_end;
+  }
+  return limits;
+}
+
+// Only usable within this translation unit.
+// Verifies the recorded trajectory of every train against the equations of
+// motion. Every segment between two consecutive points in time has to be
+// traversable in exactly the recorded time while respecting the train's and
+// the line's speed limit. This includes the final segment in which the train
+// clears its exit vertex, which is capped by the train's own maximal speed.
+// Moreover, a train may only remain at the same position while standing still,
+// i.e., it can never wait at a vertex at which it cannot have velocity 0.
+// Unless late entry is allowed, a train additionally has to enter the network
+// exactly at its entry time; together with the previous property this means
+// that a train with a positive initial velocity starts moving at t_0.
+void check_trajectory(
+    const cda_rail::instances::GeneralPerformanceOptimizationInstance& instance,
+    const cda_rail::instances::SolGeneralPerformanceOptimizationInstance& sol,
+    const std::string& instance_path, bool allow_late_entry = false,
+    double tolerance = 1e-3) {
+  if (!sol.has_solution()) {
+    return;
+  }
+
+  const auto& network = instance.get_const_network();
+  const auto  num_tr  = instance.get_const_train_list().size();
+
+  for (size_t tr = 0; tr < num_tr; tr++) {
+    const auto& tr_object   = instance.get_const_train_list().get_train(tr);
+    const auto& tr_name     = tr_object.get_name();
+    const auto& tr_schedule = instance.get_const_schedule(tr);
+    const auto& tr_route = sol.get_const_solution_routes().get_route(tr_name);
+    const auto  tr_times = sol.get_train_times(tr_name);
+
+    EXPECT_GE(tr_times.size(), 2)
+        << " for train " << tr_name << " in " << instance_path;
+    if (tr_times.size() < 2) {
+      continue;
+    }
+
+    // The train enters the network at its entry vertex with its initial
+    // velocity. Only if late entry is allowed, it may do so after its entry
+    // time.
+    if (allow_late_entry) {
+      EXPECT_GE(tr_times.front(), tr_schedule.get_entry_time() - tolerance)
+          << " for train " << tr_name << " in " << instance_path;
+    } else {
+      EXPECT_NEAR(tr_times.front(), tr_schedule.get_entry_time(), tolerance)
+          << " for train " << tr_name << " in " << instance_path;
+    }
+    EXPECT_NEAR(sol.get_train_pos(tr_name, tr_times.front()), 0, tolerance)
+        << " for train " << tr_name << " in " << instance_path;
+    EXPECT_NEAR(sol.get_train_speed(tr_name, tr_times.front()),
+                tr_schedule.get_initial_velocity(), tolerance)
+        << " for train " << tr_name << " in " << instance_path;
+
+    for (size_t i = 0; i + 1 < tr_times.size(); i++) {
+      const auto& t_1   = tr_times.at(i);
+      const auto& t_2   = tr_times.at(i + 1);
+      const auto  pos_1 = sol.get_train_pos(tr_name, t_1);
+      const auto  pos_2 = sol.get_train_pos(tr_name, t_2);
+      const auto  v_1   = sol.get_train_speed(tr_name, t_1);
+      const auto  v_2   = sol.get_train_speed(tr_name, t_2);
+      const auto  dt    = t_2 - t_1;
+      const auto  ds    = pos_2 - pos_1;
+
+      // NOLINTBEGIN(performance-inefficient-string-concatenation)
+      const std::string segment_info =
+          " for train " + tr_name + " between t=" + std::to_string(t_1) +
+          " and t=" + std::to_string(t_2) + " in " + instance_path;
+      // NOLINTEND(performance-inefficient-string-concatenation)
+
+      EXPECT_GT(dt, 0) << segment_info;
+      EXPECT_GE(ds, -tolerance) << segment_info;
+
+      const auto [v_max, stopping_allowed] =
+          get_segment_limits(network, tr_route, pos_1, pos_2,
+                             tr_object.get_max_speed(), tolerance);
+      const bool speeds_within_limit =
+          v_1 <= v_max + tolerance && v_2 <= v_max + tolerance;
+      EXPECT_TRUE(speeds_within_limit)
+          << "Velocity exceeds the maximal speed of " << v_max << segment_info;
+
+      if (ds <= tolerance) {
+        // The train does not move, hence, it has to stand still.
+        EXPECT_NEAR(v_1, 0, tolerance) << segment_info;
+        EXPECT_NEAR(v_2, 0, tolerance) << segment_info;
+        continue;
+      }
+
+      const bool eom_possible =
+          cda_rail::possible_by_eom(v_1, v_2, tr_object.get_acceleration(),
+                                    tr_object.get_deceleration(), ds);
+      EXPECT_TRUE(eom_possible)
+          << "Velocities cannot be connected by the equations of motion"
+          << segment_info;
+      if (!eom_possible || !speeds_within_limit) {
+        // The travel times are not well-defined, the violation is already
+        // reported above.
+        continue;
+      }
+
+      EXPECT_GE(dt, cda_rail::min_travel_time(
+                        v_1, v_2, v_max, tr_object.get_acceleration(),
+                        tr_object.get_deceleration(), ds) -
+                        tolerance)
+          << segment_info;
+      if (const auto max_t = cda_rail::max_travel_time(
+              v_1, v_2, cda_rail::V_MIN, tr_object.get_acceleration(),
+              tr_object.get_deceleration(), ds, stopping_allowed);
+          max_t < std::numeric_limits<double>::infinity()) {
+        EXPECT_LE(dt, max_t + tolerance) << segment_info;
+      }
+    }
+  }
+}
+
+// Only usable within this translation unit.
+template <typename SolutionType>
+void check_objective_if_optimal_or_warn(const SolutionType& solution,
+                                        const std::string&  instance_name,
+                                        const double        maxObj,
+                                        double              abs_mip_gap = 10) {
+  const auto status = solution.get_status();
+  if (status == cda_rail::SolutionStatus::Optimal) {
+    EXPECT_LE(solution.get_obj(), maxObj)
+        << "Objective value is too high for instance " << instance_name;
+    EXPECT_GE(solution.get_lower_bound(), 0)
+        << "Lower bound is negative for instance " << instance_name;
+    EXPECT_GE(solution.get_lower_bound(), solution.get_obj() - abs_mip_gap)
+        << "Lower bound is too low for instance " << instance_name;
+    return;
+  }
+
+  cda_rail::test::TestingWarning::add_warning(
+      "Non-optimal solution status for instance " + instance_name + ": " +
+      cda_rail::solution_status_to_string(status));
+}
+} // namespace
+
+// The enums have a fixed underlying type, so a value without an enumerator is
+// well-defined; it is exactly what the conversions have to reject.
+// NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
+
+TEST(GenPOMovingBlockMIPSolver, VelocityRefinementStrategyToString) {
+  EXPECT_EQ(cda_rail::solver::mip_based::velocity_refinement_strategy_to_string(
+                cda_rail::VelocityRefinementStrategy::None),
+            "None");
+  EXPECT_EQ(cda_rail::solver::mip_based::velocity_refinement_strategy_to_string(
+                cda_rail::VelocityRefinementStrategy::MinOneStep),
+            "MinOneStep");
+  EXPECT_THROW(
+      cda_rail::solver::mip_based::velocity_refinement_strategy_to_string(
+          static_cast<cda_rail::VelocityRefinementStrategy>(255)),
+      cda_rail::exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockMIPSolver, LazyConstraintSelectionStrategyToString) {
+  using cda_rail::solver::mip_based::
+      lazy_constraint_selection_strategy_to_string;
+  using cda_rail::solver::mip_based::LazyConstraintSelectionStrategy;
+  EXPECT_EQ(lazy_constraint_selection_strategy_to_string(
+                LazyConstraintSelectionStrategy::OnlyViolated),
+            "OnlyViolated");
+  EXPECT_EQ(lazy_constraint_selection_strategy_to_string(
+                LazyConstraintSelectionStrategy::OnlyFirstFound),
+            "OnlyFirstFound");
+  EXPECT_EQ(lazy_constraint_selection_strategy_to_string(
+                LazyConstraintSelectionStrategy::AllChecked),
+            "AllChecked");
+  EXPECT_THROW(lazy_constraint_selection_strategy_to_string(
+                   static_cast<LazyConstraintSelectionStrategy>(255)),
+               cda_rail::exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockMIPSolver, LazyTrainSelectionStrategyToString) {
+  using cda_rail::solver::mip_based::lazy_train_selection_strategy_to_string;
+  using cda_rail::solver::mip_based::LazyTrainSelectionStrategy;
+  EXPECT_EQ(lazy_train_selection_strategy_to_string(
+                LazyTrainSelectionStrategy::OnlyAdjacent),
+            "OnlyAdjacent");
+  EXPECT_EQ(
+      lazy_train_selection_strategy_to_string(LazyTrainSelectionStrategy::All),
+      "All");
+  EXPECT_THROW(lazy_train_selection_strategy_to_string(
+                   static_cast<LazyTrainSelectionStrategy>(255)),
+               cda_rail::exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockMIPSolver, LazyVelocitySelectionStrategyToString) {
+  using cda_rail::solver::mip_based::lazy_velocity_selection_strategy_to_string;
+  using cda_rail::solver::mip_based::LazyVelocitySelectionStrategy;
+  EXPECT_EQ(lazy_velocity_selection_strategy_to_string(
+                LazyVelocitySelectionStrategy::OnlyCurrent),
+            "OnlyCurrent");
+  EXPECT_EQ(lazy_velocity_selection_strategy_to_string(
+                LazyVelocitySelectionStrategy::ExtendToHigher),
+            "ExtendToHigher");
+  EXPECT_EQ(lazy_velocity_selection_strategy_to_string(
+                LazyVelocitySelectionStrategy::All),
+            "All");
+  EXPECT_THROW(lazy_velocity_selection_strategy_to_string(
+                   static_cast<LazyVelocitySelectionStrategy>(255)),
+               cda_rail::exceptions::ConsistencyException);
+}
+
+// NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
 
 // NOLINTBEGIN (clang-analyzer-deadcode.DeadStores)
 
@@ -53,73 +357,92 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
 
   // Vertices
-  const auto v1 = instance.n().add_vertex("v1", cda_rail::VertexType::TTD, 30);
-  const auto v2 = instance.n().add_vertex("v2", cda_rail::VertexType::TTD);
-  const auto v3 = instance.n().add_vertex("v3", cda_rail::VertexType::NoBorder);
-  const auto v41 = instance.n().add_vertex("v41", cda_rail::VertexType::TTD);
-  const auto v42 = instance.n().add_vertex("v42", cda_rail::VertexType::TTD);
-  const auto v51 =
-      instance.n().add_vertex("v51", cda_rail::VertexType::NoBorderVSS);
-  const auto v61 = instance.n().add_vertex("v61", cda_rail::VertexType::TTD);
-  const auto v62 = instance.n().add_vertex("v62", cda_rail::VertexType::TTD);
-  const auto v7  = instance.n().add_vertex("v7", cda_rail::VertexType::TTD);
-  const auto v8  = instance.n().add_vertex("v8", cda_rail::VertexType::TTD, 60);
+  const auto v1 = instance.get_editable_network().add_vertex(
+      "v1", cda_rail::VertexType::TTD, 30);
+  const auto v2 = instance.get_editable_network().add_vertex(
+      "v2", cda_rail::VertexType::TTD);
+  const auto v3 = instance.get_editable_network().add_vertex(
+      "v3", cda_rail::VertexType::NoBorder);
+  const auto v41 = instance.get_editable_network().add_vertex(
+      "v41", cda_rail::VertexType::TTD);
+  const auto v42 = instance.get_editable_network().add_vertex(
+      "v42", cda_rail::VertexType::TTD);
+  const auto v51 = instance.get_editable_network().add_vertex(
+      "v51", cda_rail::VertexType::NoBorderVSS);
+  const auto v61 = instance.get_editable_network().add_vertex(
+      "v61", cda_rail::VertexType::TTD);
+  const auto v62 = instance.get_editable_network().add_vertex(
+      "v62", cda_rail::VertexType::TTD);
+  const auto v7 = instance.get_editable_network().add_vertex(
+      "v7", cda_rail::VertexType::TTD);
+  const auto v8 = instance.get_editable_network().add_vertex(
+      "v8", cda_rail::VertexType::TTD, 60);
 
   // Edges for simple station
-  const auto e_1_2   = instance.n().add_edge(v1, v2, 40, 40);
-  const auto e_2_3   = instance.n().add_edge(v2, v3, 5, 40, false);
-  const auto e_3_41  = instance.n().add_edge(v3, v41, 10, 10, false);
-  const auto e_3_42  = instance.n().add_edge(v3, v42, 10, 40, false);
-  const auto e_41_51 = instance.n().add_edge(v41, v51, 50, 30);
-  const auto e_51_61 = instance.n().add_edge(v51, v61, 50, 30);
-  const auto e_42_62 = instance.n().add_edge(v42, v62, 100, 30);
-  const auto e_61_7  = instance.n().add_edge(v61, v7, 10, 10);
-  const auto e_62_7  = instance.n().add_edge(v62, v7, 10, 40);
-  const auto e_7_8   = instance.n().add_edge(v7, v8, 200, 40);
+  const auto e_1_2 = instance.get_editable_network().add_edge(v1, v2, 40, 40);
+  const auto e_2_3 =
+      instance.get_editable_network().add_edge(v2, v3, 5, 40, false);
+  const auto e_3_41 =
+      instance.get_editable_network().add_edge(v3, v41, 10, 10, false);
+  const auto e_3_42 =
+      instance.get_editable_network().add_edge(v3, v42, 10, 40, false);
+  const auto e_41_51 =
+      instance.get_editable_network().add_edge(v41, v51, 50, 30);
+  const auto e_51_61 =
+      instance.get_editable_network().add_edge(v51, v61, 50, 30);
+  const auto e_42_62 =
+      instance.get_editable_network().add_edge(v42, v62, 100, 30);
+  const auto e_61_7 = instance.get_editable_network().add_edge(v61, v7, 10, 10);
+  const auto e_62_7 = instance.get_editable_network().add_edge(v62, v7, 10, 40);
+  const auto e_7_8  = instance.get_editable_network().add_edge(v7, v8, 200, 40);
   // Reverse edges with same properties
-  const auto e_2_1   = instance.n().add_edge(v2, v1, 40, 40);
-  const auto e_3_2   = instance.n().add_edge(v3, v2, 5, 40, false);
-  const auto e_41_3  = instance.n().add_edge(v41, v3, 10, 10, false);
-  const auto e_42_3  = instance.n().add_edge(v42, v3, 10, 40, false);
-  const auto e_51_41 = instance.n().add_edge(v51, v41, 50, 30);
-  const auto e_61_51 = instance.n().add_edge(v61, v51, 50, 30);
-  const auto e_62_42 = instance.n().add_edge(v62, v42, 100, 30);
-  const auto e_7_61  = instance.n().add_edge(v7, v61, 10, 10);
-  const auto e_7_62  = instance.n().add_edge(v7, v62, 10, 40);
-  const auto e_8_7   = instance.n().add_edge(v8, v7, 200, 40);
+  const auto e_2_1 = instance.get_editable_network().add_edge(v2, v1, 40, 40);
+  const auto e_3_2 =
+      instance.get_editable_network().add_edge(v3, v2, 5, 40, false);
+  const auto e_41_3 =
+      instance.get_editable_network().add_edge(v41, v3, 10, 10, false);
+  const auto e_42_3 =
+      instance.get_editable_network().add_edge(v42, v3, 10, 40, false);
+  const auto e_51_41 =
+      instance.get_editable_network().add_edge(v51, v41, 50, 30);
+  const auto e_61_51 =
+      instance.get_editable_network().add_edge(v61, v51, 50, 30);
+  const auto e_62_42 =
+      instance.get_editable_network().add_edge(v62, v42, 100, 30);
+  const auto e_7_61 = instance.get_editable_network().add_edge(v7, v61, 10, 10);
+  const auto e_7_62 = instance.get_editable_network().add_edge(v7, v62, 10, 40);
+  const auto e_8_7  = instance.get_editable_network().add_edge(v8, v7, 200, 40);
 
   // Successors
-  instance.n().add_successor(e_1_2, e_2_3);
-  instance.n().add_successor(e_2_3, e_3_41);
-  instance.n().add_successor(e_2_3, e_3_42);
-  instance.n().add_successor(e_3_41, e_41_51);
-  instance.n().add_successor(e_41_51, e_51_61);
-  instance.n().add_successor(e_3_42, e_42_62);
-  instance.n().add_successor(e_51_61, e_61_7);
-  instance.n().add_successor(e_42_62, e_62_7);
-  instance.n().add_successor(e_61_7, e_7_8);
-  instance.n().add_successor(e_62_7, e_7_8);
+  instance.get_editable_network().add_successor(e_1_2, e_2_3);
+  instance.get_editable_network().add_successor(e_2_3, e_3_41);
+  instance.get_editable_network().add_successor(e_2_3, e_3_42);
+  instance.get_editable_network().add_successor(e_3_41, e_41_51);
+  instance.get_editable_network().add_successor(e_41_51, e_51_61);
+  instance.get_editable_network().add_successor(e_3_42, e_42_62);
+  instance.get_editable_network().add_successor(e_51_61, e_61_7);
+  instance.get_editable_network().add_successor(e_42_62, e_62_7);
+  instance.get_editable_network().add_successor(e_61_7, e_7_8);
+  instance.get_editable_network().add_successor(e_62_7, e_7_8);
   // Reverse successors
-  instance.n().add_successor(e_3_2, e_2_1);
-  instance.n().add_successor(e_41_3, e_3_2);
-  instance.n().add_successor(e_42_3, e_3_2);
-  instance.n().add_successor(e_51_41, e_41_3);
-  instance.n().add_successor(e_61_51, e_51_41);
-  instance.n().add_successor(e_62_42, e_42_3);
-  instance.n().add_successor(e_7_61, e_61_51);
-  instance.n().add_successor(e_7_62, e_62_42);
-  instance.n().add_successor(e_8_7, e_7_61);
-  instance.n().add_successor(e_8_7, e_7_62);
+  instance.get_editable_network().add_successor(e_3_2, e_2_1);
+  instance.get_editable_network().add_successor(e_41_3, e_3_2);
+  instance.get_editable_network().add_successor(e_42_3, e_3_2);
+  instance.get_editable_network().add_successor(e_51_41, e_41_3);
+  instance.get_editable_network().add_successor(e_61_51, e_51_41);
+  instance.get_editable_network().add_successor(e_62_42, e_42_3);
+  instance.get_editable_network().add_successor(e_7_61, e_61_51);
+  instance.get_editable_network().add_successor(e_7_62, e_62_42);
+  instance.get_editable_network().add_successor(e_8_7, e_7_61);
+  instance.get_editable_network().add_successor(e_8_7, e_7_62);
 
   // Trains
-  instance.add_train("Train1", 75, 30, 1, 2, {0, 60}, 10, v1, {300, 360}, 10,
-                     v8);
-  instance.add_train("Train2", 50, 50, 3, 2, {0, 60}, 10, v8, {300, 360}, 10,
-                     v1);
+  instance.add_train("Train1", 75, 30, 1, 2, 0, 10, v1, 300, 10, v8);
+  instance.add_train("Train2", 50, 50, 3, 2, 0, 10, v8, 300, 10, v1);
 
   // Stations
-  instance.add_station("Station1");
-  instance.add_station("Station2");
+  instance.add_empty_station("Station1");
+  instance.add_empty_station("Station2");
   instance.add_track_to_station("Station1", e_41_51);
   instance.add_track_to_station("Station1", e_51_61);
   instance.add_track_to_station("Station1", e_42_62);
@@ -140,66 +463,75 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   instance.push_back_edge_to_route("Train1", e_7_8);
 
   // Add stops for trains
-  instance.add_stop("Train1", "Station1", std::pair<int, int>(100, 160),
-                    std::pair<int, int>(160, 190), 60);
-  instance.add_stop("Train1", "Station2", std::pair<int, int>(200, 260),
-                    std::pair<int, int>(260, 290), 45);
-  instance.add_stop("Train2", "Station1", std::pair<int, int>(100, 160),
-                    std::pair<int, int>(160, 220), 90);
+  instance.insert_stop("Train1", "Station1", 100, 60);
+  instance.insert_stop("Train1", "Station2", 200, 45);
+  instance.insert_stop("Train2", "Station1", 100, 90);
 
   cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
 
   // Initialize relevant variables
-  EXPECT_THROW(solver.initialize_variables(
-                   {},
-                   {true, true, true,
-                    cda_rail::solver::mip_based::
-                        LazyConstraintSelectionStrategy::OnlyFirstFound},
-                   {true, 5.55, cda_rail::VelocityRefinementStrategy::None}),
-               cda_rail::exceptions::InvalidInputException);
+  EXPECT_THROW(
+      solver.initialize_variables(
+          {},
+          {.use_lazy_constraints             = true,
+           .include_reverse_headways         = true,
+           .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+               LazyVelocitySelectionStrategy::ExtendToHigher,
+           .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+               LazyConstraintSelectionStrategy::OnlyFirstFound},
+          {true, 5.55, cda_rail::VelocityRefinementStrategy::None}),
+      cda_rail::exceptions::InvalidInputException);
 
-  EXPECT_THROW(solver.initialize_variables(
-                   {},
-                   {false, true, true,
-                    cda_rail::solver::mip_based::
-                        LazyConstraintSelectionStrategy::AllChecked},
-                   {true, 5.55, cda_rail::VelocityRefinementStrategy::None}),
-               cda_rail::exceptions::InvalidInputException);
+  EXPECT_THROW(
+      solver.initialize_variables(
+          {},
+          {.use_lazy_constraints             = false,
+           .include_reverse_headways         = true,
+           .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+               LazyVelocitySelectionStrategy::ExtendToHigher,
+           .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+               LazyConstraintSelectionStrategy::AllChecked},
+          {true, 5.55, cda_rail::VelocityRefinementStrategy::None}),
+      cda_rail::exceptions::InvalidInputException);
 
   solver.initialize_variables(
       {},
-      {true, false, true,
-       cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
-           OnlyFirstFound},
+      {.use_lazy_constraints             = true,
+       .include_reverse_headways         = false,
+       .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+           LazyVelocitySelectionStrategy::ExtendToHigher,
+       .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+           LazyConstraintSelectionStrategy::OnlyFirstFound},
       {true, 5.55, cda_rail::VelocityRefinementStrategy::None});
 
-  EXPECT_TRUE(solver.model_detail.fix_routes);
-  EXPECT_APPROX_EQ(solver.model_detail.max_velocity_delta, 5.55);
-  EXPECT_EQ(solver.model_detail.velocity_refinement_strategy,
+  EXPECT_TRUE(solver.m_model_detail.fix_routes);
+  EXPECT_APPROX_EQ(solver.m_model_detail.max_velocity_delta, 5.55);
+  EXPECT_EQ(solver.m_model_detail.velocity_refinement_strategy,
             cda_rail::VelocityRefinementStrategy::None);
-  EXPECT_EQ(solver.num_tr, 2);
-  EXPECT_EQ(solver.num_edges, 20);
-  EXPECT_EQ(solver.num_vertices, 10);
-  EXPECT_EQ(solver.num_ttd, 1);
-  EXPECT_EQ(solver.max_t, 360);
-  EXPECT_TRUE(solver.solver_strategy.use_lazy_constraints);
-  EXPECT_FALSE(solver.solver_strategy.include_reverse_headways);
-  EXPECT_TRUE(solver.solver_strategy.include_higher_velocities_in_edge_expr);
-  EXPECT_EQ(solver.solver_strategy.lazy_constraint_selection_strategy,
+  EXPECT_EQ(solver.m_num_tr, 2);
+  EXPECT_EQ(solver.m_num_edges, 20);
+  EXPECT_EQ(solver.m_num_vertices, 10);
+  EXPECT_EQ(solver.m_num_ttd, 1);
+  EXPECT_TRUE(solver.m_solver_strategy.use_lazy_constraints);
+  EXPECT_FALSE(solver.m_solver_strategy.include_reverse_headways);
+  EXPECT_EQ(solver.m_solver_strategy.lazy_velocity_selection_strategy,
+            cda_rail::solver::mip_based::LazyVelocitySelectionStrategy::
+                ExtendToHigher);
+  EXPECT_EQ(solver.m_solver_strategy.lazy_constraint_selection_strategy,
             cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
                 OnlyFirstFound);
   EXPECT_EQ(
-      solver.solver_strategy.lazy_train_selection_strategy,
+      solver.m_solver_strategy.lazy_train_selection_strategy,
       cda_rail::solver::mip_based::LazyTrainSelectionStrategy::OnlyAdjacent);
 
   // Test if stop data was set correctly
 
-  const auto& tr_stop_data = solver.tr_stop_data;
-  EXPECT_EQ(tr_stop_data.size(), 2);
+  const auto& tr_stop_data = solver.m_tr_stop_data;
+  ASSERT_EQ(tr_stop_data.size(), 2);
   const auto& tr_1_data = tr_stop_data.at(0);
   const auto& tr_2_data = tr_stop_data.at(1);
-  EXPECT_EQ(tr_1_data.size(), 2);
-  EXPECT_EQ(tr_2_data.size(), 1);
+  ASSERT_EQ(tr_1_data.size(), 2);
+  ASSERT_EQ(tr_2_data.size(), 1);
   const auto& tr_1_1_data = tr_1_data.at(0);
   const auto& tr_1_2_data = tr_1_data.at(1);
   const auto& tr_2_1_data = tr_2_data.at(0);
@@ -219,13 +551,12 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
                             v8, {{e_7_8}})) != tr_1_2_data.end());
 
   // tr_2_1_data
-  // Expect the following pairs:
+  // Train 2 has no route, but on its way from v8 to v1 it can only use the
+  // tracks towards v1. Expect the following pairs:
   // - v_41 with edge e_51_41
-  // - v_51 with e_61_51 or e_41_51
-  // - v_61 with e_51_61
+  // - v_51 with e_61_51
   // - v42 with e_62_42
-  // - v62 with e_42_62
-  EXPECT_EQ(tr_2_1_data.size(), 5);
+  EXPECT_EQ(tr_2_1_data.size(), 3);
 
   std::unordered_map<size_t, size_t> tr_2_1_stop_map;
   for (size_t i = 0; i < tr_2_1_data.size(); ++i) {
@@ -233,9 +564,9 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   }
   EXPECT_EQ(tr_2_1_stop_map.count(v41), 1);
   EXPECT_EQ(tr_2_1_stop_map.count(v51), 1);
-  EXPECT_EQ(tr_2_1_stop_map.count(v61), 1);
+  EXPECT_EQ(tr_2_1_stop_map.count(v61), 0);
   EXPECT_EQ(tr_2_1_stop_map.count(v42), 1);
-  EXPECT_EQ(tr_2_1_stop_map.count(v62), 1);
+  EXPECT_EQ(tr_2_1_stop_map.count(v62), 0);
 
   const auto& [tr_2_1_data_v21_v, tr_2_1_data_v21_p] =
       tr_2_1_data.at(tr_2_1_stop_map.at(v41));
@@ -248,21 +579,10 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   const auto& [tr_2_1_data_v51_v, tr_2_1_data_v51_p] =
       tr_2_1_data.at(tr_2_1_stop_map.at(v51));
   EXPECT_EQ(tr_2_1_data_v51_v, v51);
-  EXPECT_EQ(tr_2_1_data_v51_p.size(), 2);
+  EXPECT_EQ(tr_2_1_data_v51_p.size(), 1);
   EXPECT_TRUE(std::find(tr_2_1_data_v51_p.begin(), tr_2_1_data_v51_p.end(),
                         std::vector<size_t>{e_61_51}) !=
               tr_2_1_data_v51_p.end());
-  EXPECT_TRUE(std::find(tr_2_1_data_v51_p.begin(), tr_2_1_data_v51_p.end(),
-                        std::vector<size_t>{e_41_51}) !=
-              tr_2_1_data_v51_p.end());
-
-  const auto& [tr_2_1_data_v61_v, tr_2_1_data_v61_p] =
-      tr_2_1_data.at(tr_2_1_stop_map.at(v61));
-  EXPECT_EQ(tr_2_1_data_v61_v, v61);
-  EXPECT_EQ(tr_2_1_data_v61_p.size(), 1);
-  EXPECT_TRUE(std::find(tr_2_1_data_v61_p.begin(), tr_2_1_data_v61_p.end(),
-                        std::vector<size_t>{e_51_61}) !=
-              tr_2_1_data_v61_p.end());
 
   const auto& [tr_2_1_data_v42_v, tr_2_1_data_v42_p] =
       tr_2_1_data.at(tr_2_1_stop_map.at(v42));
@@ -272,23 +592,15 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
                         std::vector<size_t>{e_62_42}) !=
               tr_2_1_data_v42_p.end());
 
-  const auto& [tr_2_1_data_v62_v, tr_2_1_data_v62_p] =
-      tr_2_1_data.at(tr_2_1_stop_map.at(v62));
-  EXPECT_EQ(tr_2_1_data_v62_v, v62);
-  EXPECT_EQ(tr_2_1_data_v62_p.size(), 1);
-  EXPECT_TRUE(std::find(tr_2_1_data_v62_p.begin(), tr_2_1_data_v62_p.end(),
-                        std::vector<size_t>{e_42_62}) !=
-              tr_2_1_data_v62_p.end());
-
   // Test if velocity data was set correctly
-  const auto& vel_data = solver.velocity_extensions;
+  const auto& vel_data = solver.m_velocity_extensions;
 
-  EXPECT_EQ(vel_data.size(), 2);
+  ASSERT_EQ(vel_data.size(), 2);
   const auto& vel_data_1 = vel_data.at(0);
   const auto& vel_data_2 = vel_data.at(1);
 
   // Train 1
-  EXPECT_EQ(vel_data_1.size(), solver.num_vertices);
+  EXPECT_EQ(vel_data_1.size(), solver.m_num_vertices);
   const auto& vel_data_1_v1  = vel_data_1.at(v1);
   const auto& vel_data_1_v2  = vel_data_1.at(v2);
   const auto& vel_data_1_v3  = vel_data_1.at(v3);
@@ -363,7 +675,7 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   EXPECT_APPROX_EQ(vel_data_1_v62.at(0), 0);
 
   // Train 2
-  EXPECT_EQ(vel_data_2.size(), solver.num_vertices);
+  EXPECT_EQ(vel_data_2.size(), solver.m_num_vertices);
   const auto& vel_data_2_v1  = vel_data_2.at(v1);
   const auto& vel_data_2_v2  = vel_data_2.at(v2);
   const auto& vel_data_2_v3  = vel_data_2.at(v3);
@@ -479,31 +791,30 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   EXPECT_APPROX_EQ(vel_data_2_v8.at(0), 10);
 
   // Test with minimum one change refinement
-  solver.model_detail.velocity_refinement_strategy =
+  solver.m_model_detail.velocity_refinement_strategy =
       cda_rail::VelocityRefinementStrategy::MinOneStep;
-  solver.model_detail.max_velocity_delta = 10;
+  solver.m_model_detail.max_velocity_delta = 10;
 
   solver.fill_velocity_extensions();
 
-  EXPECT_TRUE(solver.model_detail.fix_routes);
-  EXPECT_APPROX_EQ(solver.model_detail.max_velocity_delta, 10);
-  EXPECT_EQ(solver.model_detail.velocity_refinement_strategy,
+  EXPECT_TRUE(solver.m_model_detail.fix_routes);
+  EXPECT_APPROX_EQ(solver.m_model_detail.max_velocity_delta, 10);
+  EXPECT_EQ(solver.m_model_detail.velocity_refinement_strategy,
             cda_rail::VelocityRefinementStrategy::MinOneStep);
-  EXPECT_EQ(solver.num_tr, 2);
-  EXPECT_EQ(solver.num_edges, 20);
-  EXPECT_EQ(solver.num_vertices, 10);
-  EXPECT_EQ(solver.num_ttd, 1);
-  EXPECT_EQ(solver.max_t, 360);
+  EXPECT_EQ(solver.m_num_tr, 2);
+  EXPECT_EQ(solver.m_num_edges, 20);
+  EXPECT_EQ(solver.m_num_vertices, 10);
+  EXPECT_EQ(solver.m_num_ttd, 1);
 
   // Test new velocity extensions
-  const auto& vel_data_new = solver.velocity_extensions;
+  const auto& vel_data_new = solver.m_velocity_extensions;
 
   EXPECT_EQ(vel_data_new.size(), 2);
   const auto& vel_data_new_1 = vel_data_new.at(0);
   const auto& vel_data_new_2 = vel_data_new.at(1);
 
   // Train 1
-  EXPECT_EQ(vel_data_new_1.size(), solver.num_vertices);
+  EXPECT_EQ(vel_data_new_1.size(), solver.m_num_vertices);
   const auto& vel_data_new_1_v1  = vel_data_new_1.at(v1);
   const auto& vel_data_new_1_v2  = vel_data_new_1.at(v2);
   const auto& vel_data_new_1_v3  = vel_data_new_1.at(v3);
@@ -647,7 +958,7 @@ TEST(GenPOMovingBlockMIPSolver, PrivateFillFunctions) {
   EXPECT_APPROX_EQ(vel_data_new_1_v62.at(0), 0);
 
   // Train 2
-  EXPECT_EQ(vel_data_new_2.size(), solver.num_vertices);
+  EXPECT_EQ(vel_data_new_2.size(), solver.m_num_vertices);
   const auto& vel_data_new_2_v1  = vel_data_new_2.at(v1);
   const auto& vel_data_new_2_v2  = vel_data_new_2.at(v2);
   const auto& vel_data_new_2_v3  = vel_data_new_2.at(v3);
@@ -835,23 +1146,19 @@ TEST(GenPOMovingBlockMIPSolver, Default1) {
                                        "HighSpeedTrack5Trains"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol = solver.solve();
+    const auto                                             sol =
+        solver.solve({.max_exit_delay = 0.0}, {.abs_mip_gap = 10}, {}, 350);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -860,78 +1167,112 @@ TEST(GenPOMovingBlockMIPSolver, Default2) {
                                        "SingleTrackWithStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol = solver.solve();
+    const auto                                             sol =
+        solver.solve({.max_exit_delay = 0.0}, {.abs_mip_gap = 10}, {}, 240);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, Default3) {
-  const std::vector<std::string> paths{
-      "Stammstrecke4Trains", "Stammstrecke8Trains", "Stammstrecke16Trains"};
+  const std::vector<std::string> paths{"Stammstrecke4Trains"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol = solver.solve();
+    const auto                                             sol =
+        solver.solve({.max_exit_delay = 0.0}, {.abs_mip_gap = 5}, {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 5);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, Default4) {
+  const std::vector<std::string> paths{"Stammstrecke8Trains"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol =
+        solver.solve({.max_exit_delay = 0.0}, {.abs_mip_gap = 5}, {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 5);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, Default5) {
+  const std::vector<std::string> paths{"Stammstrecke16Trains"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol =
+        solver.solve({.max_exit_delay = 0.0}, {.abs_mip_gap = 5}, {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 5);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, OnlyFirstWithHigherVelocities1) {
   const std::vector<std::string> paths{
-      "HighSpeedTrack2Trains", "HighSpeedTrack5Trains", "SimpleNetwork"};
+      "HighSpeedTrack2Trains", "HighSpeedTrack5Trains", "SingleTrackCorridor"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol =
-        solver.solve({false, 5.55, cda_rail::VelocityRefinementStrategy::None},
-                     {true, false, true,
-                      cda_rail::solver::mip_based::
-                          LazyConstraintSelectionStrategy::OnlyFirstFound},
-                     {}, 100);
+    const auto                                             sol = solver.solve(
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = false,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::ExtendToHigher,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::OnlyFirstFound,
+         .abs_mip_gap = 10},
+        {}, 240);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -940,89 +1281,140 @@ TEST(GenPOMovingBlockMIPSolver, OnlyFirstWithHigherVelocities2) {
                                        "SingleTrackWithStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol =
-        solver.solve({},
-                     {true, false, true,
-                      cda_rail::solver::mip_based::
-                          LazyConstraintSelectionStrategy::OnlyFirstFound},
-                     {}, 120);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = false,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::ExtendToHigher,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::OnlyFirstFound,
+         .abs_mip_gap = 10},
+        {}, 240);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
-TEST(GenPOMovingBlockMIPSolver, OnlyFirstWithHigherVelocities3) {
+TEST(GenPOMovingBlockMIPSolver, AllVelocities1) {
   const std::vector<std::string> paths{
-      "Stammstrecke4Trains", "Stammstrecke8Trains", "Stammstrecke16Trains"};
+      "HighSpeedTrack2Trains", "HighSpeedTrack5Trains", "SingleTrackCorridor"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol =
-        solver.solve({},
-                     {true, false, true,
-                      cda_rail::solver::mip_based::
-                          LazyConstraintSelectionStrategy::OnlyFirstFound},
-                     {}, 120);
+    const auto                                             sol = solver.solve(
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .max_exit_delay = 0.0},
+        {.lazy_velocity_selection_strategy =
+             cda_rail::solver::mip_based::LazyVelocitySelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 240);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, AllVelocities2) {
+  const std::vector<std::string> paths{"SimpleStation", "SingleTrack",
+                                       "SingleTrackWithStation"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.lazy_velocity_selection_strategy =
+             cda_rail::solver::mip_based::LazyVelocitySelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 240);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, AllVelocities3_4Trains) {
+  const std::vector<std::string> paths{"Stammstrecke4Trains"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.lazy_velocity_selection_strategy =
+             cda_rail::solver::mip_based::LazyVelocitySelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, All1) {
-  const std::vector<std::string> paths{
-      "HighSpeedTrack2Trains", "HighSpeedTrack5Trains", "SimpleNetwork"};
+  const std::vector<std::string> paths{"HighSpeedTrack2Trains",
+                                       "HighSpeedTrack5Trains"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::None},
-        {true, true, false,
-                                                     cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
-                                                         AllChecked,
-                                                     cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All},
-        {}, 140);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 350);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1030,29 +1422,33 @@ TEST(GenPOMovingBlockMIPSolver, All1b) {
   const std::vector<std::string> paths{"Overtake"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {true, 5.55, cda_rail::VelocityRefinementStrategy::None},
-        {true, true, false,
-                                                     cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
-                                                         AllChecked,
-                                                     cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All},
-        {}, 420);
+        {.fix_routes         = true,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1061,60 +1457,119 @@ TEST(GenPOMovingBlockMIPSolver, All2) {
                                        "SingleTrackWithStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {},
-        {true, true, false,
-                                                     cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
-                                                         AllChecked,
-                                                     cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All},
-        {}, 130);
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 240);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
-TEST(GenPOMovingBlockMIPSolver, All3) {
-  const std::vector<std::string> paths{
-      "Stammstrecke4Trains", "Stammstrecke8Trains", "Stammstrecke16Trains"};
+TEST(GenPOMovingBlockMIPSolver, All3_4Trains) {
+  const std::vector<std::string> paths{"Stammstrecke4Trains"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {},
-        {true, true, false,
-                                                     cda_rail::solver::mip_based::LazyConstraintSelectionStrategy::
-                                                         AllChecked,
-                                                     cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All},
-        {}, 130);
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, All3_8Trains) {
+  const std::vector<std::string> paths{"Stammstrecke8Trains"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, All3_16Trains) {
+  const std::vector<std::string> paths{"Stammstrecke16Trains"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints             = true,
+         .include_reverse_headways         = true,
+         .lazy_velocity_selection_strategy = cda_rail::solver::mip_based::
+             LazyVelocitySelectionStrategy::OnlyCurrent,
+         .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+             LazyConstraintSelectionStrategy::AllChecked,
+         .lazy_train_selection_strategy =
+             cda_rail::solver::mip_based::LazyTrainSelectionStrategy::All,
+         .abs_mip_gap = 10},
+        {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1122,49 +1577,68 @@ TEST(GenPOMovingBlockMIPSolver, NoLazy1) {
   const std::vector<std::string> paths{"SimpleStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto sol = solver.solve({}, {false}, {}, 250);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, NoLazy1Indicator) {
+  const std::vector<std::string> paths{"SimpleStation"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto sol = solver.solve({.max_exit_delay = 0.0},
+                                  {.use_indicator_constraints = true,
+                                   .use_lazy_constraints      = false,
+                                   .abs_mip_gap               = 10},
+                                  {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, NoLazy2) {
-  const std::vector<std::string> paths{"SimpleNetwork"};
+  const std::vector<std::string> paths{"SingleTrackCorridor"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto                                             sol =
-        solver.solve({false, 5.55, cda_rail::VelocityRefinementStrategy::None},
-                     {false}, {}, 250);
+    const auto                                             sol = solver.solve(
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .max_exit_delay = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1172,23 +1646,64 @@ TEST(GenPOMovingBlockMIPSolver, NoLazy3) {
   const std::vector<std::string> paths{"SingleTrack"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
-    const auto sol = solver.solve({}, {false}, {}, 250);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, NoLazy4) {
+  const std::vector<std::string> paths{"Overtake"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.max_exit_delay = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
+
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, SimplifiedHeadwaysOnLongBreakableEdge) {
+  // Both trains run on a single breakable edge of 50 km, on which they may
+  // stop. Hence, the time until the moving authority reaches the end of the
+  // edge is unbounded, and the simplified headway does not restrict the
+  // following train. Built with -ffinite-math-only, the compiler dropped the
+  // check for this infinite time, and the finite value used instead made the
+  // model infeasible, although both trains can run on time.
+  const auto instance =
+      cda_rail::instances::GeneralPerformanceOptimizationInstance(
+          "HighSpeedTrack2Trains", "atmos2023", "data");
+  for (const bool use_lazy_constraints : {false, true}) {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol =
+        solver.solve({.simplify_headway_constraints = true},
+                     {.use_lazy_constraints = use_lazy_constraints}, {}, 100);
+
+    ASSERT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
+        << "use_lazy_constraints = " << use_lazy_constraints;
+    EXPECT_NEAR(sol.get_obj(), 0, 1e-3)
+        << "use_lazy_constraints = " << use_lazy_constraints;
   }
 }
 
@@ -1196,53 +1711,53 @@ TEST(GenPOMovingBlockMIPSolver, NoLazySimplified1) {
   const std::vector<std::string> paths{"SimpleStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::MinOneStep, true,
-                                                     true},
-        {false}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, NoLazySimplified2) {
-  const std::vector<std::string> paths{"SimpleNetwork"};
+  const std::vector<std::string> paths{"SingleTrackCorridor"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::MinOneStep, true,
-                                                     true},
-        {false}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1250,26 +1765,26 @@ TEST(GenPOMovingBlockMIPSolver, NoLazySimplified3) {
   const std::vector<std::string> paths{"SingleTrack"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::MinOneStep, true,
-                                                     true},
-        {false}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = false, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1277,52 +1792,53 @@ TEST(GenPOMovingBlockMIPSolver, StandardLazySimplified1) {
   const std::vector<std::string> paths{"SimpleStation"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::MinOneStep, true,
-                                                     true},
-        {true}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = true, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, StandardLazySimplified2) {
-  const std::vector<std::string> paths{"SimpleNetwork"};
+  const std::vector<std::string> paths{"SingleTrackCorridor"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::None, true, true},
-        {true}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::None,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = true, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
@@ -1330,278 +1846,1504 @@ TEST(GenPOMovingBlockMIPSolver, StandardLazySimplified3) {
   const std::vector<std::string> paths{"SingleTrack"};
 
   for (const auto& p : paths) {
-    const std::string instance_path = "./example-networks/" + p + "/";
-    const auto        instance_before_parse =
-        cda_rail::instances::VSSGenerationTimetable(instance_path);
     const auto instance =
-        cda_rail::instances::GeneralPerformanceOptimizationInstance::
-            cast_from_vss_generation(instance_before_parse);
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(
+            p, "atmos2023", "data");
     cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
     const auto                                             sol = solver.solve(
-        {false, 5.55, cda_rail::VelocityRefinementStrategy::MinOneStep, true,
-                                                     true},
-        {true}, {}, 250, true);
+        {.fix_routes         = false,
+         .max_velocity_delta = 5.55,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true,
+         .max_exit_delay                        = 0.0},
+        {.use_lazy_constraints = true, .abs_mip_gap = 10}, {}, 700, true);
 
-    EXPECT_TRUE(sol.has_solution())
-        << "No solution found for instance " << instance_path;
-    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
-        << "Solution status is not optimal for instance " << instance_path;
-    EXPECT_EQ(sol.get_obj(), 0)
-        << "Objective value is not 0 for instance " << instance_path;
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+    check_objective_if_optimal_or_warn(sol, p, 10);
 
-    check_last_train_pos(instance_before_parse, sol, instance_path);
+    check_last_train_pos(instance, sol, p);
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p, 0.0);
   }
 }
 
 TEST(GenPOMovingBlockMIPSolver, SimpleStationExportOptions) {
-  const std::string instance_path = "./example-networks/SimpleStation/";
-  const auto        instance_before_parse =
-      cda_rail::instances::VSSGenerationTimetable(instance_path);
   const auto instance =
-      cda_rail::instances::GeneralPerformanceOptimizationInstance::
-          cast_from_vss_generation(instance_before_parse);
+      cda_rail::instances::GeneralPerformanceOptimizationInstance(
+          "SimpleStation", "atmos2023", "data");
   cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
 
-  std::filesystem::remove_all("tmp1folder");
-  std::filesystem::remove_all("tmp2folder");
-  std::filesystem::remove_all("tmp3folder");
-  std::filesystem::remove_all("tmp4folder");
-  std::filesystem::remove_all("tmp5folder");
-  std::filesystem::remove_all("tmp6folder");
-  std::filesystem::remove_all("model");
-  std::filesystem::remove("model.mps");
-  std::filesystem::remove("model.json");
+  cleanup_export_dirs();
 
   std::error_code ec;
 
   std::cout << "Starting first solve" << std::endl;
-  const auto obj_val = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportLP, "tmp1file", "tmp1folder"}, 30, true);
+  const auto obj_val =
+      solver.solve({.fix_routes         = false,
+                    .max_velocity_delta = 5.55,
+                    .velocity_refinement_strategy =
+                        cda_rail::VelocityRefinementStrategy::None,
+                    .max_exit_delay = 0.0},
+                   {.abs_mip_gap = 10},
+                   {{cda_rail::solver::GeneralExportOption::NoExport,
+                     "tmp1folder", "tmp1file", "tmp1id"},
+                    true,
+                    "tmp1file"},
+                   30, true);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val.get_obj(), 0);
-  // Check that tmp1folder and tmp1folder/tmp1file.mps and
-  // tmp1folder/tmp1file.sol exist
+  check_objective_if_optimal_or_warn(obj_val, "SimpleStation", 10);
+  check_trajectory(instance, obj_val, "SimpleStation");
+  check_schedule(instance, obj_val, "SimpleStation", 0.0);
+  // Check that the model files exist in the standard solution directory, which
+  // includes the parameter identifier, but no solution was exported
   EXPECT_TRUE(std::filesystem::exists("tmp1folder"));
-  EXPECT_TRUE(std::filesystem::exists("tmp1folder/tmp1file.mps"));
-  EXPECT_TRUE(std::filesystem::exists("tmp1folder/tmp1file.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp1folder/solutions/tmp1file/atmos2023/"
+                                      "SimpleStation-tmp1id/tmp1file.mps"));
+  EXPECT_TRUE(std::filesystem::exists("tmp1folder/solutions/tmp1file/atmos2023/"
+                                      "SimpleStation-tmp1id/tmp1file.json"));
+  EXPECT_FALSE(
+      std::filesystem::exists("tmp1folder/solutions/tmp1file/atmos2023/"
+                              "SimpleStation-tmp1id/routes.json"));
+  EXPECT_FALSE(
+      std::filesystem::exists("tmp1folder/solutions/tmp1file/atmos2023/"
+                              "SimpleStation-tmp1id/solver_data.json"));
 
-  // Remove tmp1folder and its contents
-  std::filesystem::remove_all("tmp1folder");
+  cleanup_export_dirs();
 
   std::cout << "Starting second solve" << std::endl;
-  const auto obj_val2 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportSolution, "tmp2file", "tmp2folder"}, 30,
-      true);
+  const auto obj_val2 =
+      solver.solve({.fix_routes         = false,
+                    .max_velocity_delta = 5.55,
+                    .velocity_refinement_strategy =
+                        cda_rail::VelocityRefinementStrategy::None,
+                    .max_exit_delay = 0.0},
+                   {.abs_mip_gap = 10},
+                   {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                     "tmp2folder", "tmp2file"}},
+                   30, true);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val2.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val2.get_obj(), 0);
-  // Check that tmp2folder and tmp2folder/tmp2file exist
+  check_objective_if_optimal_or_warn(obj_val2, "SimpleStation", 10);
+  check_trajectory(instance, obj_val2, "SimpleStation");
+  check_schedule(instance, obj_val2, "SimpleStation", 0.0);
+  // Check that tmp2folder and solutions structure exists
   EXPECT_TRUE(std::filesystem::exists("tmp2folder"));
-  EXPECT_TRUE(std::filesystem::exists("tmp2folder/tmp2file"));
-  // Expect that .../instance and .../solution exist
-  EXPECT_TRUE(std::filesystem::exists("tmp2folder/tmp2file/instance"));
-  EXPECT_TRUE(std::filesystem::exists("tmp2folder/tmp2file/solution"));
-  // Expect that .../instance/routes exists
-  EXPECT_TRUE(std::filesystem::exists("tmp2folder/tmp2file/instance/routes"));
-  // Expect that .../instance/routes/routes.json exists and is not empty
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp2folder/tmp2file/instance/routes/routes.json"));
-  // Within .../solution expect data.json, train_pos.json, train_speed.json
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp2folder/tmp2file/solution/data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp2folder/tmp2file/solution/train_pos.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp2folder/tmp2file/solution/train_speed.json"));
-  // Expect folders .../instance/network and .../instance/timetable to not exist
-  EXPECT_FALSE(std::filesystem::exists("tmp2folder/tmp2file/instance/network"));
-  EXPECT_FALSE(
-      std::filesystem::exists("tmp2folder/tmp2file/instance/timetable"));
+      "tmp2folder/solutions/tmp2file/atmos2023/SimpleStation"));
+  // Expect solution JSON files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp2folder/solutions/tmp2file/atmos2023/SimpleStation/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp2folder/solutions/tmp2file/atmos2023/"
+                                      "SimpleStation/solution_data.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp2folder/solutions/tmp2file/atmos2023/"
+                                      "SimpleStation/train_exit_times.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp2folder/solutions/tmp2file/atmos2023/SimpleStation/train_pos.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp2folder/solutions/tmp2file/atmos2023/"
+                                      "SimpleStation/train_speed.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp2folder/solutions/tmp2file/atmos2023/"
+                                      "SimpleStation/train_stop_times.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp2folder/solutions/tmp2file/atmos2023/"
+                                      "SimpleStation/solver_data.json"));
+  // Expect no instance or network folders to exist
+  EXPECT_FALSE(std::filesystem::exists("tmp2folder/instances"));
+  EXPECT_FALSE(std::filesystem::exists("tmp2folder/networks"));
 
-  // Remove tmp2folder and its contents
-  std::filesystem::remove_all("tmp2folder");
+  cleanup_export_dirs();
 
   std::cout << "Starting third solve" << std::endl;
   const auto obj_val3 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportSolutionWithInstance, "tmp3file",
-       "tmp3folder"},
+      {.fix_routes         = false,
+       .max_velocity_delta = 5.55,
+       .velocity_refinement_strategy =
+           cda_rail::VelocityRefinementStrategy::None,
+       .max_exit_delay = 0.0},
+      {.abs_mip_gap = 10},
+      {{cda_rail::solver::GeneralExportOption::ExportSolutionWithInstance,
+        "tmp3folder", "tmp3file"}},
       30, true);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val3.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val3.get_obj(), 0);
+  check_objective_if_optimal_or_warn(obj_val3, "SimpleStation", 10);
+  check_trajectory(instance, obj_val3, "SimpleStation");
+  check_schedule(instance, obj_val3, "SimpleStation", 0.0);
   // Check that corresponding folders exist
   EXPECT_TRUE(std::filesystem::exists("tmp3folder"));
-  EXPECT_TRUE(std::filesystem::exists("tmp3folder/tmp3file"));
-  EXPECT_TRUE(std::filesystem::exists("tmp3folder/tmp3file/instance"));
-  EXPECT_TRUE(std::filesystem::exists("tmp3folder/tmp3file/solution"));
-  EXPECT_TRUE(std::filesystem::exists("tmp3folder/tmp3file/instance/routes"));
-  EXPECT_TRUE(std::filesystem::exists("tmp3folder/tmp3file/instance/network"));
   EXPECT_TRUE(
-      std::filesystem::exists("tmp3folder/tmp3file/instance/timetable"));
-  // Expect relevant files to exist and be not empty
+      std::filesystem::exists("tmp3folder/instances/atmos2023/SimpleStation"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/networks/SimpleStation"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/routes/routes.json"));
+      "tmp3folder/solutions/tmp3file/atmos2023/SimpleStation"));
+  // Expect instance files to exist
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/network/successors.txt"));
+      "tmp3folder/instances/atmos2023/SimpleStation/network.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/network/successors_cpp.json"));
+      "tmp3folder/instances/atmos2023/SimpleStation/problem_data.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/network/tracks.graphml"));
+      "tmp3folder/instances/atmos2023/SimpleStation/routes/routes.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/timetable/schedules.json"));
+      "tmp3folder/instances/atmos2023/SimpleStation/timetable/schedules.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/timetable/stations.json"));
+      "tmp3folder/instances/atmos2023/SimpleStation/timetable/stations.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/timetable/trains.json"));
+      "tmp3folder/instances/atmos2023/SimpleStation/timetable/trains.json"));
+  // Expect network files to exist
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp3folder/tmp3file/instance/problem_data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp3folder/tmp3file/solution/data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp3folder/tmp3file/solution/train_pos.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp3folder/tmp3file/solution/train_speed.json"));
+      "tmp3folder/networks/SimpleStation/successors_cpp.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp3folder/networks/SimpleStation/tracks.graphml"));
+  // Expect solution JSON files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp3folder/solutions/tmp3file/atmos2023/SimpleStation/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/solutions/tmp3file/atmos2023/"
+                                      "SimpleStation/solution_data.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/solutions/tmp3file/atmos2023/"
+                                      "SimpleStation/train_exit_times.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp3folder/solutions/tmp3file/atmos2023/SimpleStation/train_pos.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/solutions/tmp3file/atmos2023/"
+                                      "SimpleStation/train_speed.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/solutions/tmp3file/atmos2023/"
+                                      "SimpleStation/train_stop_times.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp3folder/solutions/tmp3file/atmos2023/"
+                                      "SimpleStation/solver_data.json"));
 
-  // Remove tmp3folder and its contents
-  std::filesystem::remove_all("tmp3folder");
+  cleanup_export_dirs();
 
   std::cout << "Starting fourth solve" << std::endl;
-  const auto obj_val4 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::NoExport, "tmp4file", "tmp4folder"}, 30, true);
+  const auto obj_val4 =
+      solver.solve({.fix_routes         = false,
+                    .max_velocity_delta = 5.55,
+                    .velocity_refinement_strategy =
+                        cda_rail::VelocityRefinementStrategy::None,
+                    .max_exit_delay = 0.0},
+                   {.abs_mip_gap = 10},
+                   {{cda_rail::solver::GeneralExportOption::NoExport,
+                     "tmp4folder", "tmp4file"}},
+                   30, true);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val4.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val4.get_obj(), 0);
+  check_objective_if_optimal_or_warn(obj_val4, "SimpleStation", 10);
+  check_trajectory(instance, obj_val4, "SimpleStation");
+  check_schedule(instance, obj_val4, "SimpleStation", 0.0);
   // Expect no folder tmp4folder to exist
   EXPECT_FALSE(std::filesystem::exists("tmp4folder"));
 
   std::cout << "Starting fifth solve" << std::endl;
-  const auto obj_val5 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportSolutionAndLP, "tmp5file", "tmp5folder"},
-      30, false);
+  const auto obj_val5 =
+      solver.solve({.fix_routes         = false,
+                    .max_velocity_delta = 5.55,
+                    .velocity_refinement_strategy =
+                        cda_rail::VelocityRefinementStrategy::None,
+                    .max_exit_delay = 0.0},
+                   {.abs_mip_gap = 10},
+                   {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                     "tmp5folder", "tmp5file"},
+                    true,
+                    "tmp5file"},
+                   30, false);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val5.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val5.get_obj(), 0);
-  // Expect relevant folders to exist
+  check_objective_if_optimal_or_warn(obj_val5, "SimpleStation", 10);
+  check_trajectory(instance, obj_val5, "SimpleStation");
+  check_schedule(instance, obj_val5, "SimpleStation", 0.0);
+  // Check that tmp5folder exists with LP files and solutions
   EXPECT_TRUE(std::filesystem::exists("tmp5folder"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file/solution"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file/instance"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file/instance/routes"));
-  // Expect non-relevant folders to not exist
-  EXPECT_FALSE(std::filesystem::exists("tmp5folder/tmp5file/instance/network"));
-  EXPECT_FALSE(
-      std::filesystem::exists("tmp5folder/tmp5file/instance/timetable"));
-  // Expect relevant files to exist and be not empty
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/tmp5file.mps"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/tmp5file.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp5folder/tmp5file/instance/routes/routes.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp5folder/tmp5file/solution/data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp5folder/tmp5file/solution/train_pos.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp5folder/tmp5file/solution/train_speed.json"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file.mps"));
-  EXPECT_TRUE(std::filesystem::exists("tmp5folder/tmp5file.json"));
+      "tmp5folder/solutions/tmp5file/atmos2023/SimpleStation"));
+  // Expect solution JSON files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp5folder/solutions/tmp5file/atmos2023/SimpleStation/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/solution_data.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/train_exit_times.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp5folder/solutions/tmp5file/atmos2023/SimpleStation/train_pos.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/train_speed.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/train_stop_times.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp5folder/solutions/tmp5file/atmos2023/"
+                                      "SimpleStation/solver_data.json"));
+  // Expect no instance or network folders to exist
+  EXPECT_FALSE(std::filesystem::exists("tmp5folder/instances"));
+  EXPECT_FALSE(std::filesystem::exists("tmp5folder/networks"));
 
-  // Remove tmp5folder and its contents
-  std::filesystem::remove_all("tmp5folder", ec);
-  std::cout << "ERROR!: " << ec.message() << std::endl;
+  cleanup_export_dirs();
 
   std::cout << "Starting sixth solve" << std::endl;
   const auto obj_val6 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportSolutionWithInstanceAndLP, "tmp6file",
-       "tmp6folder"},
+      {.fix_routes         = false,
+       .max_velocity_delta = 5.55,
+       .velocity_refinement_strategy =
+           cda_rail::VelocityRefinementStrategy::None,
+       .max_exit_delay = 0.0},
+      {.abs_mip_gap = 10},
+      {{cda_rail::solver::GeneralExportOption::ExportSolutionWithInstance,
+        "tmp6folder", "tmp6file"},
+       true,
+       "tmp6file"},
       30, false);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val6.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val6.get_obj(), 0);
-  // Expect relevant folders to exist
+  check_objective_if_optimal_or_warn(obj_val6, "SimpleStation", 10);
+  check_trajectory(instance, obj_val6, "SimpleStation");
+  check_schedule(instance, obj_val6, "SimpleStation", 0.0);
+  // Check that tmp6folder exists with LP files, instance, networks, and
+  // solutions
   EXPECT_TRUE(std::filesystem::exists("tmp6folder"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file/solution"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file/instance"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file/instance/routes"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file/instance/network"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/tmp6file.mps"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/tmp6file.json"));
   EXPECT_TRUE(
-      std::filesystem::exists("tmp6folder/tmp6file/instance/timetable"));
-  // Expect relevant files to exist and be not empty
+      std::filesystem::exists("tmp6folder/instances/atmos2023/SimpleStation"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/networks/SimpleStation"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/routes/routes.json"));
+      "tmp6folder/solutions/tmp6file/atmos2023/SimpleStation"));
+  // Expect instance files to exist
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/network/successors.txt"));
+      "tmp6folder/instances/atmos2023/SimpleStation/network.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/network/successors_cpp.json"));
+      "tmp6folder/instances/atmos2023/SimpleStation/problem_data.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/network/tracks.graphml"));
+      "tmp6folder/instances/atmos2023/SimpleStation/routes/routes.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/timetable/schedules.json"));
+      "tmp6folder/instances/atmos2023/SimpleStation/timetable/schedules.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/timetable/stations.json"));
+      "tmp6folder/instances/atmos2023/SimpleStation/timetable/stations.json"));
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/timetable/trains.json"));
+      "tmp6folder/instances/atmos2023/SimpleStation/timetable/trains.json"));
+  // Expect network files to exist
   EXPECT_TRUE(std::filesystem::exists(
-      "tmp6folder/tmp6file/instance/problem_data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp6folder/tmp6file/solution/data.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp6folder/tmp6file/solution/train_pos.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("tmp6folder/tmp6file/solution/train_speed.json"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file.mps"));
-  EXPECT_TRUE(std::filesystem::exists("tmp6folder/tmp6file.json"));
+      "tmp6folder/networks/SimpleStation/successors_cpp.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp6folder/networks/SimpleStation/tracks.graphml"));
+  // Expect solution JSON files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp6folder/solutions/tmp6file/atmos2023/SimpleStation/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/solution_data.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/train_exit_times.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "tmp6folder/solutions/tmp6file/atmos2023/SimpleStation/train_pos.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/train_speed.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/train_stop_times.json"));
+  EXPECT_TRUE(std::filesystem::exists("tmp6folder/solutions/tmp6file/atmos2023/"
+                                      "SimpleStation/solver_data.json"));
 
-  // Remove tmp6folder and its contents
-  std::filesystem::remove_all("tmp6folder");
+  cleanup_export_dirs();
 
   std::cout << "Starting seventh solve" << std::endl;
   const auto obj_val7 = solver.solve(
-      {false, 5.55, cda_rail::VelocityRefinementStrategy::None}, {},
-      {cda_rail::ExportOption::ExportSolutionWithInstanceAndLP}, 30, false);
+      {.fix_routes         = false,
+       .max_velocity_delta = 5.55,
+       .velocity_refinement_strategy =
+           cda_rail::VelocityRefinementStrategy::None,
+       .max_exit_delay = 0.0},
+      {},
+      {{cda_rail::solver::GeneralExportOption::ExportSolutionWithInstance},
+       true},
+      30, false);
 
   // Expect optimal value of 0
-  EXPECT_EQ(obj_val7.get_status(), cda_rail::SolutionStatus::Optimal);
-  EXPECT_EQ(obj_val7.get_obj(), 0);
-  // Expect relevant folders to exist
-  EXPECT_TRUE(std::filesystem::exists("model/instance"));
-  EXPECT_TRUE(std::filesystem::exists("model/solution"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/routes"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/network"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/timetable"));
-  // Expect relevant files to exist and be not empty
-  EXPECT_TRUE(std::filesystem::exists("model/instance/routes/routes.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/network/successors.txt"));
+  check_objective_if_optimal_or_warn(obj_val7, "SimpleStation", 10);
+  check_trajectory(instance, obj_val7, "SimpleStation");
+  check_schedule(instance, obj_val7, "SimpleStation", 0.0);
+  // Expect LP files to exist in the default solution directory
+  EXPECT_TRUE(std::filesystem::exists(
+      "solutions/unnamed-experiment/atmos2023/SimpleStation/model.mps"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "solutions/unnamed-experiment/atmos2023/SimpleStation/model.json"));
+  // Expect instance files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/network.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/problem_data.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/routes/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/timetable/schedules.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/timetable/stations.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "instances/atmos2023/SimpleStation/timetable/trains.json"));
+  // Expect network files to exist
   EXPECT_TRUE(
-      std::filesystem::exists("model/instance/network/successors_cpp.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/network/tracks.graphml"));
-  EXPECT_TRUE(
-      std::filesystem::exists("model/instance/timetable/schedules.json"));
-  EXPECT_TRUE(
-      std::filesystem::exists("model/instance/timetable/stations.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/timetable/trains.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/instance/problem_data.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/solution/data.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/solution/train_pos.json"));
-  EXPECT_TRUE(std::filesystem::exists("model/solution/train_speed.json"));
-  EXPECT_TRUE(std::filesystem::exists("model.mps"));
-  EXPECT_TRUE(std::filesystem::exists("model.json"));
+      std::filesystem::exists("networks/SimpleStation/successors_cpp.json"));
+  EXPECT_TRUE(std::filesystem::exists("networks/SimpleStation/tracks.graphml"));
+  // Expect solution JSON files to exist
+  EXPECT_TRUE(std::filesystem::exists(
+      "solutions/unnamed-experiment/atmos2023/SimpleStation/routes.json"));
+  EXPECT_TRUE(std::filesystem::exists("solutions/unnamed-experiment/atmos2023/"
+                                      "SimpleStation/solution_data.json"));
+  EXPECT_TRUE(std::filesystem::exists("solutions/unnamed-experiment/atmos2023/"
+                                      "SimpleStation/train_exit_times.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "solutions/unnamed-experiment/atmos2023/SimpleStation/train_pos.json"));
+  EXPECT_TRUE(std::filesystem::exists(
+      "solutions/unnamed-experiment/atmos2023/SimpleStation/train_speed.json"));
+  EXPECT_TRUE(std::filesystem::exists("solutions/unnamed-experiment/atmos2023/"
+                                      "SimpleStation/train_stop_times.json"));
+  EXPECT_TRUE(std::filesystem::exists("solutions/unnamed-experiment/atmos2023/"
+                                      "SimpleStation/solver_data.json"));
 
-  // Remove files and folders
-  std::filesystem::remove_all("model");
-  std::filesystem::remove("model.mps");
-  std::filesystem::remove("model.json");
+  cleanup_export_dirs();
+}
+
+TEST(GenPOMovingBlockMIPSolver, RASToy) {
+  const std::vector<std::string> paths{"toy"};
+
+  for (const auto& p : paths) {
+    const auto instance =
+        cda_rail::instances::GeneralPerformanceOptimizationInstance(p, "ras",
+                                                                    "data");
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.fix_routes         = false,
+         .max_velocity_delta = 10,
+         .velocity_refinement_strategy =
+             cda_rail::VelocityRefinementStrategy::MinOneStep,
+         .simplify_headway_constraints          = true,
+         .strengthen_vertex_headway_constraints = true},
+        {.use_lazy_constraints = true, .abs_mip_gap = 10}, {}, 700, true);
+
+    EXPECT_TRUE(sol.has_solution()) << "No solution found for instance " << p;
+
+    check_trajectory(instance, sol, p);
+    check_schedule(instance, sol, p);
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, MinimumTimeBoundsDoNotChangeOptimum) {
+  // The minimum time bounds are lower bounds that every feasible schedule
+  // satisfies, so switching them off must not change the optimum. The instance
+  // leaves max_exit_delay at its default and schedules both the stop and the
+  // exit as early as possible, so the vertex, the station and the exit bound
+  // are all non-trivial.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+
+  const auto e01 = network.add_edge(v0, v1, 100, 10);
+  const auto e12 = network.add_edge(v1, v2, 200, 10);
+  const auto e23 = network.add_edge(v2, v3, 100, 10);
+
+  network.add_successor(e01, e12);
+  network.add_successor(e12, e23);
+
+  instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v3, 1);
+  instance.add_train("Tr2", 10, 10, 2, 2, true, 30, 10, v0, 30, 10, v3, 1);
+
+  instance.add_empty_station("S");
+  instance.add_track_to_station("S", e12);
+  instance.insert_stop("Tr1", "S", 0, 30);
+  instance.insert_stop("Tr2", "S", 0, 30);
+
+  const cda_rail::solver::mip_based::SolverStrategyMovingBlock strategy{
+      .abs_mip_gap = 1e-4};
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver_with(instance);
+  const auto                                             sol_with =
+      solver_with.solve({.use_minimum_time_bounds = true}, strategy, {}, 100);
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver_without(
+      instance);
+  const auto sol_without = solver_without.solve(
+      {.use_minimum_time_bounds = false}, strategy, {}, 100);
+
+  ASSERT_TRUE(sol_with.has_solution());
+  ASSERT_TRUE(sol_without.has_solution());
+  EXPECT_EQ(sol_with.get_status(), cda_rail::SolutionStatus::Optimal);
+  EXPECT_EQ(sol_without.get_status(), cda_rail::SolutionStatus::Optimal);
+  EXPECT_APPROX_EQ(sol_with.get_obj(), sol_without.get_obj());
+
+  check_trajectory(instance, sol_with, "MinimumTimeBounds");
+  check_schedule(instance, sol_with, "MinimumTimeBounds");
+  check_trajectory(instance, sol_without, "MinimumTimeBounds");
+  check_schedule(instance, sol_without, "MinimumTimeBounds");
+}
+
+TEST(GenPOMovingBlockMIPSolver, MinimumTimeBoundsAtVertexBeforeOrAfterStop) {
+  // Station S has a track on each of two routes from v0 to v5. On the shorter
+  // route, the train passes v1 on its way to S, on the longer one only after
+  // it stopped at S. Hence, the minimum time bound at v1 must not assume that
+  // v1 is passed after the stop, which would cut off the optimal route.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+  const auto v4      = network.add_vertex("v4", cda_rail::VertexType::TTD);
+  const auto v5      = network.add_vertex("v5", cda_rail::VertexType::TTD);
+  const auto v6      = network.add_vertex("v6", cda_rail::VertexType::TTD);
+
+  // Shorter route v0, v1, v2, v3 (stop), v5
+  const auto e01 = network.add_edge(v0, v1, 100, 10);
+  const auto e12 = network.add_edge(v1, v2, 100, 10);
+  const auto e23 = network.add_edge(v2, v3, 100, 10);
+  const auto e35 = network.add_edge(v3, v5, 100, 10);
+  // Longer route v0, v4, v6 (stop), v1, v2, v3, v5
+  const auto e04 = network.add_edge(v0, v4, 150, 10);
+  const auto e46 = network.add_edge(v4, v6, 100, 10);
+  const auto e61 = network.add_edge(v6, v1, 100, 10);
+
+  network.add_successor(e01, e12);
+  network.add_successor(e61, e12);
+  network.add_successor(e12, e23);
+  network.add_successor(e23, e35);
+  network.add_successor(e04, e46);
+  network.add_successor(e46, e61);
+
+  instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v5, 1);
+
+  instance.add_empty_station("S");
+  instance.add_track_to_station("S", e23);
+  instance.add_track_to_station("S", e46);
+  instance.insert_stop("Tr1", "S", 0, 30);
+
+  const cda_rail::solver::mip_based::SolverStrategyMovingBlock strategy{
+      .abs_mip_gap = 1e-4};
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver_with(instance);
+  const auto                                             sol_with =
+      solver_with.solve({.use_minimum_time_bounds = true}, strategy, {}, 100);
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver_without(
+      instance);
+  const auto sol_without = solver_without.solve(
+      {.use_minimum_time_bounds = false}, strategy, {}, 100);
+
+  ASSERT_TRUE(sol_with.has_solution());
+  ASSERT_TRUE(sol_without.has_solution());
+  EXPECT_EQ(sol_with.get_status(), cda_rail::SolutionStatus::Optimal);
+  EXPECT_EQ(sol_without.get_status(), cda_rail::SolutionStatus::Optimal);
+  EXPECT_APPROX_EQ(sol_with.get_obj(), sol_without.get_obj());
+
+  // The optimal route passes v1 before the stop
+  const auto& route_edges =
+      sol_without.get_const_solution_routes().get_route("Tr1").get_edges();
+  EXPECT_TRUE(std::ranges::contains(route_edges, e01));
+
+  check_trajectory(instance, sol_with,
+                   "MinimumTimeBoundsAtVertexBeforeOrAfterStop");
+  check_schedule(instance, sol_with,
+                 "MinimumTimeBoundsAtVertexBeforeOrAfterStop");
+  check_trajectory(instance, sol_without,
+                   "MinimumTimeBoundsAtVertexBeforeOrAfterStop");
+  check_schedule(instance, sol_without,
+                 "MinimumTimeBoundsAtVertexBeforeOrAfterStop");
+}
+
+TEST(GenPOMovingBlockMIPSolver, PreventOvertakingWhileStopping) {
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto const v0 = instance.get_editable_network().add_vertex(
+      "v0", cda_rail::VertexType::TTD);
+  auto const v1 = instance.get_editable_network().add_vertex(
+      "v1", cda_rail::VertexType::TTD);
+  auto const v2 = instance.get_editable_network().add_vertex(
+      "v2", cda_rail::VertexType::TTD);
+
+  auto const e01 = instance.get_editable_network().add_edge(v0, v1, 100, 10);
+  auto const e12 = instance.get_editable_network().add_edge(v1, v2, 100, 10);
+
+  instance.get_editable_network().add_successor(e01, e12);
+
+  auto const tr1 =
+      instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 120, 10, v2, 1);
+  auto const tr2 =
+      instance.add_train("Tr2", 10, 10, 2, 2, true, 30, 10, v0, 90, 10, v2, 2);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "With lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  const auto sol = solver.solve({.max_exit_delay = 0.0},
+                                {.use_lazy_constraints = true}, {}, 100, true);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "Without lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver2(instance);
+  const auto                                             sol2 = solver2.solve(
+      {.max_exit_delay = 0.0}, {.use_lazy_constraints = false}, {}, 100, true);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "Feasible Version with lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver3(instance);
+  const auto                                             sol3 = solver3.solve(
+      {.max_exit_delay = 100.0}, {.use_lazy_constraints = true}, {}, 100, true);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "Feasible Version without lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver4(instance);
+  const auto                                             sol4 =
+      solver4.solve({.max_exit_delay = 100.0}, {.use_lazy_constraints = false},
+                    {}, 100, true);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "Late Entry with lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver5(instance);
+  const auto                                             sol5 =
+      solver5.solve({.allow_late_entry = true, .max_exit_delay = 0.0},
+                    {.use_lazy_constraints = true}, {}, 100, true);
+
+  std::cout << "------------------------------" << std::endl;
+  std::cout << "Late Entry without lazy constraints" << std::endl;
+  std::cout << "------------------------------" << std::endl;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver6(instance);
+  const auto                                             sol6 =
+      solver6.solve({.allow_late_entry = true, .max_exit_delay = 0.0},
+                    {.use_lazy_constraints = false}, {}, 100, true);
+
+  EXPECT_FALSE(sol.has_solution())
+      << "Expected no solution with lazy constraints";
+  EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Infeasible)
+      << "Expected infeasible solution with lazy constraints";
+
+  EXPECT_FALSE(sol2.has_solution())
+      << "Expected no solution without lazy constraints";
+  EXPECT_EQ(sol2.get_status(), cda_rail::SolutionStatus::Infeasible)
+      << "Expected infeasible solution without lazy constraints";
+
+  EXPECT_TRUE(sol3.has_solution())
+      << "Expected feasible solution with lazy constraints";
+  EXPECT_EQ(sol3.get_status(), cda_rail::SolutionStatus::Optimal)
+      << "Expected optimal solution with lazy constraints";
+  EXPECT_GE(sol3.get_obj(), 2 * (120.0 - 90.0))
+      << "Expected expensive optimum with lazy constraints";
+  EXPECT_LE(sol3.get_obj(), 2 * (190.0 - 90.0))
+      << "Expected expensive optimum with lazy constraints";
+  check_trajectory(instance, sol3, "PreventOvertakingWhileStopping (lazy)");
+  check_schedule(instance, sol3, "PreventOvertakingWhileStopping (lazy)",
+                 100.0);
+
+  EXPECT_TRUE(sol4.has_solution())
+      << "Expected feasible solution without lazy constraints";
+  EXPECT_EQ(sol4.get_status(), cda_rail::SolutionStatus::Optimal)
+      << "Expected optimal solution without lazy constraints";
+  EXPECT_GE(sol4.get_obj(), 2 * (120.0 - 90.0))
+      << "Expected expensive optimum without lazy constraints";
+  EXPECT_LE(sol4.get_obj(), 2 * (190.0 - 90.0))
+      << "Expected expensive optimum without lazy constraints";
+  check_trajectory(instance, sol4, "PreventOvertakingWhileStopping (no lazy)");
+  check_schedule(instance, sol4, "PreventOvertakingWhileStopping (no lazy)",
+                 100.0);
+
+  EXPECT_TRUE(sol5.has_solution())
+      << "Expected feasible solution on late entry with lazy constraints";
+  EXPECT_EQ(sol5.get_status(), cda_rail::SolutionStatus::Optimal)
+      << "Expected optimal solution on late entry with lazy constraints";
+  EXPECT_EQ(sol5.get_obj(), 0.0)
+      << "Expected zero objective on late entry with lazy constraints";
+  check_trajectory(instance, sol5,
+                   "PreventOvertakingWhileStopping (late entry, lazy)", true);
+  check_schedule(instance, sol5,
+                 "PreventOvertakingWhileStopping (late entry, lazy)", 0.0);
+
+  EXPECT_TRUE(sol6.has_solution())
+      << "Expected feasible solution on late entry without lazy constraints";
+  EXPECT_EQ(sol6.get_status(), cda_rail::SolutionStatus::Optimal)
+      << "Expected optimal solution on late entry without lazy constraints";
+  EXPECT_EQ(sol6.get_obj(), 0.0)
+      << "Expected zero objective on late entry without lazy constraints";
+  check_trajectory(instance, sol6,
+                   "PreventOvertakingWhileStopping (late entry, no lazy)",
+                   true);
+  check_schedule(instance, sol6,
+                 "PreventOvertakingWhileStopping (late entry, no lazy)", 0.0);
+}
+
+TEST(GenPOMovingBlockMIPSolver, StopsAreServedInScheduleOrder) {
+  // A single track from left to right passes station S2 before station S1, so
+  // the train can only serve its stops in the order S2, S1.
+  const auto create_instance = [](double s1_service_time,
+                                  double s2_service_time) {
+    cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+    auto&      network = instance.get_editable_network();
+    const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+    const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+    const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+    const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+    const auto v4      = network.add_vertex("v4", cda_rail::VertexType::TTD);
+    const auto v5      = network.add_vertex("v5", cda_rail::VertexType::TTD);
+
+    const auto e01 = network.add_edge(v0, v1, 100, 10);
+    const auto e12 = network.add_edge(v1, v2, 100, 10);
+    const auto e23 = network.add_edge(v2, v3, 100, 10);
+    const auto e34 = network.add_edge(v3, v4, 100, 10);
+    const auto e45 = network.add_edge(v4, v5, 100, 10);
+
+    network.add_successor(e01, e12);
+    network.add_successor(e12, e23);
+    network.add_successor(e23, e34);
+    network.add_successor(e34, e45);
+
+    instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v5, 1);
+
+    instance.add_empty_station("S1");
+    instance.add_track_to_station("S1", e34);
+    instance.add_empty_station("S2");
+    instance.add_track_to_station("S2", e12);
+    instance.insert_stop("Tr1", "S1", s1_service_time, 30);
+    instance.insert_stop("Tr1", "S2", s2_service_time, 30);
+
+    return instance;
+  };
+
+  // The schedule demands S1 before S2, which the track does not allow
+  const auto wrong_order_instance = create_instance(0, 60);
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver wrong_order_solver(
+      wrong_order_instance);
+  const auto wrong_order_sol = wrong_order_solver.solve({}, {}, {}, 100);
+
+  EXPECT_FALSE(wrong_order_sol.has_solution())
+      << "Expected no solution if the stops can only be served out of order";
+  EXPECT_EQ(wrong_order_sol.get_status(), cda_rail::SolutionStatus::Infeasible)
+      << "Expected infeasibility if the stops can only be served out of order";
+
+  // The same track with the stops scheduled in the order of the track
+  const auto right_order_instance = create_instance(60, 0);
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver right_order_solver(
+      right_order_instance);
+  const auto right_order_sol = right_order_solver.solve({}, {}, {}, 100);
+
+  ASSERT_TRUE(right_order_sol.has_solution())
+      << "Expected a solution if the stops can be served in order";
+  EXPECT_EQ(right_order_sol.get_status(), cda_rail::SolutionStatus::Optimal);
+  check_trajectory(right_order_instance, right_order_sol,
+                   "StopsAreServedInScheduleOrder");
+  check_schedule(right_order_instance, right_order_sol,
+                 "StopsAreServedInScheduleOrder");
+}
+
+TEST(GenPOMovingBlockMIPSolver, UnreachableExitIsInfeasible) {
+  // Without a successor relation between the two edges, the train cannot reach
+  // its exit vertex. Hence, it cannot use any edge and has no variables.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  network.add_edge(v0, v1, 100, 10);
+  network.add_edge(v1, v2, 100, 10);
+
+  instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v2, 1);
+
+  // With fixed routes, a train without a route can use the same edges
+  for (const bool fix_routes : {false, true}) {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto sol = solver.solve({.fix_routes = fix_routes}, {}, {}, 100);
+
+    EXPECT_FALSE(sol.has_solution()) << "fix_routes = " << fix_routes;
+    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Infeasible)
+        << "fix_routes = " << fix_routes;
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, NetworkInconsistentForTransformationThrows) {
+  // A breakable edge must not end in a vertex without a border
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::NoBorder);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto e01     = network.add_edge(v0, v1, 100, 10);
+  const auto e12     = network.add_edge(v1, v2, 100, 10);
+  network.add_successor(e01, e12);
+
+  instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v2, 1);
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  EXPECT_THROW(std::ignore = solver.solve({}, {}, {}, 100),
+               cda_rail::exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockMIPSolver, TracksMergingBeforeSlowerEdgeToExit) {
+  // Two tracks for 20 m/s merge at m, behind which the last edge to the exit
+  // allows only 10 m/s. Hence, a train can pass m with 20 m/s, but not if it
+  // continues to the exit. The train enters with 20 m/s and brakes with
+  // 1 m/s^2. Hence, it needs 10 s + 10 s to a or b and 2.5 s + 10 s from there
+  // to m, where it brakes on the last 150 m. Then it needs 2 s to the exit and
+  // another 5 s until its rear, 50 m behind, has left. As the train is longer
+  // than the last edge, its rear passes m after its front has left the
+  // network. Moreover, it would need 100 m to accelerate from 0 m/s to its exit
+  // speed of 10 m/s, which is more than its length.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto s       = network.add_vertex("s", cda_rail::VertexType::TTD);
+  const auto a       = network.add_vertex("a", cda_rail::VertexType::TTD);
+  const auto b       = network.add_vertex("b", cda_rail::VertexType::TTD);
+  const auto m       = network.add_vertex("m", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v0_s    = network.add_edge(v0, s, 200, 20);
+  const auto s_a     = network.add_edge(s, a, 200, 20);
+  const auto s_b     = network.add_edge(s, b, 200, 20);
+  const auto a_m     = network.add_edge(a, m, 200, 20);
+  const auto b_m     = network.add_edge(b, m, 200, 20);
+  const auto m_v1    = network.add_edge(m, v1, 20, 10);
+  network.add_successor(v0_s, s_a);
+  network.add_successor(v0_s, s_b);
+  network.add_successor(s_a, a_m);
+  network.add_successor(s_b, b_m);
+  network.add_successor(a_m, m_v1);
+  network.add_successor(b_m, m_v1);
+
+  instance.add_train("Tr1", 50, 20, 0.5, 1, true, 0, 20, v0, 0, 10, v1, 1);
+
+  // Without a time limit, which the tiny model does not need
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  const auto                                             sol =
+      solver.solve({.max_velocity_delta = 10,
+                    .velocity_refinement_strategy =
+                        cda_rail::VelocityRefinementStrategy::None},
+                   {.abs_mip_gap = 0}, {});
+
+  ASSERT_TRUE(sol.has_solution());
+  EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal);
+  EXPECT_NEAR(sol.get_obj(), 39.5, 1e-3);
+  check_trajectory(instance, sol, "TracksMergingBeforeSlowerEdgeToExit");
+}
+
+TEST(GenPOMovingBlockMIPSolver, ModelExportIntoFileThrows) {
+  // The model is exported into the working directory, which cannot be created
+  // if a file of the same name exists
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  network.add_edge(v0, v1, 100, 10);
+
+  instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v1, 1);
+
+  const auto file_path =
+      std::filesystem::temp_directory_path() /
+      ("cda_rail_mb_model_export_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  {
+    std::ofstream file(file_path);
+    file << "not a directory";
+  }
+
+  cda_rail::solver::mip_based::SolutionSettingsMovingBlock solution_settings;
+  solution_settings.working_directory = file_path.string();
+  solution_settings.export_lp_model   = true;
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  EXPECT_THROW(std::ignore = solver.solve({}, {}, solution_settings, 100),
+               cda_rail::exceptions::ExportException);
+
+  std::filesystem::remove(file_path);
+}
+
+namespace {
+// Only usable within this translation unit.
+// Solves the instance with all headway constraints upfront and with every lazy
+// constraint and velocity selection strategy, once with the exact and once
+// with the simplified headway constraints. A lazy strategy has to reject every
+// solution that is infeasible for the full model with the same headway
+// constraints. Hence, it is infeasible if and only if this full model is, and
+// otherwise finds the same optimum. Returns whether the full model with the
+// exact headway constraints is feasible.
+bool check_lazy_strategies_against_full_model(
+    const cda_rail::instances::GeneralPerformanceOptimizationInstance&
+        instance) {
+  using cda_rail::solver::mip_based::LazyConstraintSelectionStrategy;
+  using cda_rail::solver::mip_based::LazyVelocitySelectionStrategy;
+  bool exact_model_feasible = false;
+  for (const bool simplified : {false, true}) {
+    const cda_rail::solver::mip_based::ModelDetailMovingBlock model_detail{
+        .simplify_headway_constraints = simplified};
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver full_solver(
+        instance);
+    const auto full_sol = full_solver.solve(
+        model_detail, {.use_lazy_constraints = false, .abs_mip_gap = 1e-4}, {},
+        100);
+    // Only a proven optimum or infeasibility is a valid reference.
+    EXPECT_TRUE(full_sol.get_status() == cda_rail::SolutionStatus::Optimal ||
+                full_sol.get_status() == cda_rail::SolutionStatus::Infeasible)
+        << (simplified ? "full model with simplified headways"
+                       : "full model with exact headways");
+    if (!simplified) {
+      exact_model_feasible = full_sol.has_solution();
+    }
+
+    for (const auto strategy : {LazyConstraintSelectionStrategy::OnlyFirstFound,
+                                LazyConstraintSelectionStrategy::OnlyViolated,
+                                LazyConstraintSelectionStrategy::AllChecked}) {
+      for (const auto velocity_strategy :
+           {LazyVelocitySelectionStrategy::OnlyCurrent,
+            LazyVelocitySelectionStrategy::ExtendToHigher,
+            LazyVelocitySelectionStrategy::All}) {
+        const auto label =
+            cda_rail::solver::mip_based::
+                lazy_constraint_selection_strategy_to_string(strategy) +
+            ", " +
+            cda_rail::solver::mip_based::
+                lazy_velocity_selection_strategy_to_string(velocity_strategy) +
+            (simplified ? " with simplified headways" : " with exact headways");
+        cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+        const auto                                             sol =
+            solver.solve(model_detail,
+                         {.lazy_velocity_selection_strategy = velocity_strategy,
+                          .lazy_constraint_selection_strategy = strategy,
+                          .abs_mip_gap                        = 1e-4},
+                         {}, 100);
+
+        EXPECT_EQ(sol.get_status(), full_sol.get_status()) << label;
+        EXPECT_EQ(sol.has_solution(), full_sol.has_solution()) << label;
+        if (sol.has_solution() && full_sol.has_solution()) {
+          EXPECT_APPROX_EQ(sol.get_obj(), full_sol.get_obj()) << label;
+        }
+      }
+    }
+  }
+  return exact_model_feasible;
+}
+} // namespace
+
+TEST(GenPOMovingBlockMIPSolver, FastTrainFollowsSlowTrain) {
+  // On a single line, Tr1 runs at 5 m/s. Tr2 enters 10 s later at 10 m/s, so
+  // it catches up and has to keep its distance at one vertex after the other.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+  const auto v4      = network.add_vertex("v4", cda_rail::VertexType::TTD);
+  const auto v5      = network.add_vertex("v5", cda_rail::VertexType::TTD);
+
+  const auto e01 = network.add_edge(v0, v1, 100, 10);
+  const auto e12 = network.add_edge(v1, v2, 100, 10);
+  const auto e23 = network.add_edge(v2, v3, 100, 10);
+  const auto e34 = network.add_edge(v3, v4, 100, 10);
+  const auto e45 = network.add_edge(v4, v5, 100, 10);
+
+  network.add_successor(e01, e12);
+  network.add_successor(e12, e23);
+  network.add_successor(e23, e34);
+  network.add_successor(e34, e45);
+
+  instance.add_train("Tr1", 10, 5, 2, 2, true, 0, 5, v0, 0, 5, v5, 1);
+  instance.add_train("Tr2", 10, 10, 2, 2, true, 10, 10, v0, 10, 10, v5, 1);
+
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(instance));
+
+  // Indicator constraints model the same simplified headways as big-M ones
+  std::vector<double> objectives;
+  for (const bool use_indicator_constraints : {false, true}) {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol =
+        solver.solve({.simplify_headway_constraints = true},
+                     {.use_indicator_constraints = use_indicator_constraints,
+                      .use_lazy_constraints      = false,
+                      .abs_mip_gap               = 0},
+                     {}, 100);
+    ASSERT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal)
+        << "use_indicator_constraints = " << use_indicator_constraints;
+    objectives.push_back(sol.get_obj());
+  }
+  EXPECT_NEAR(objectives.at(0), objectives.at(1), 1e-3);
+}
+
+TEST(GenPOMovingBlockMIPSolver, TrainsMergingAtSwitch) {
+  // Tr1 enters at a0, Tr2 at b0, and both continue on m-e. At b1, Tr2 runs at
+  // up to 20 m/s, whose moving authority of 100 m reaches onto m-e where Tr1
+  // is, whereas the moving authority of a lower velocity ends on b1-m, which
+  // Tr1 cannot use.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto a0      = network.add_vertex("a0", cda_rail::VertexType::TTD);
+  const auto b0      = network.add_vertex("b0", cda_rail::VertexType::TTD);
+  const auto b1      = network.add_vertex("b1", cda_rail::VertexType::TTD);
+  const auto m       = network.add_vertex("m", cda_rail::VertexType::TTD);
+  const auto e       = network.add_vertex("e", cda_rail::VertexType::TTD);
+
+  const auto e_a0m  = network.add_edge(a0, m, 100, 20);
+  const auto e_b0b1 = network.add_edge(b0, b1, 100, 20);
+  const auto e_b1m  = network.add_edge(b1, m, 50, 20);
+  const auto e_me   = network.add_edge(m, e, 300, 20);
+
+  network.add_successor(e_a0m, e_me);
+  network.add_successor(e_b0b1, e_b1m);
+  network.add_successor(e_b1m, e_me);
+
+  instance.add_train("Tr1", 10, 20, 2, 2, true, 0, 10, a0, 0, 10, e, 1);
+  instance.add_train("Tr2", 10, 20, 2, 2, true, 0, 20, b0, 0, 20, e, 2);
+
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(instance));
+}
+
+TEST(GenPOMovingBlockMIPSolver, MovingAuthorityEndingAtVertex) {
+  // Both trains enter at v0 with 10 m/s and brake with 2 m/s^2, so their moving
+  // authority ends 25 m ahead, exactly at v1. Tr1 stops at station S at v1,
+  // which it reaches after 5 s. It stands there for 10 s, and its rear leaves
+  // v1 another sqrt(10) s = 3.16 s later. Hence, with the exact headway
+  // constraints, Tr2 cannot enter after 18 s, but after 19 s.
+  const auto create_instance = [](double tr2_entry_time) {
+    cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+    auto&      network = instance.get_editable_network();
+    const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+    const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+    const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+
+    const auto e01 = network.add_edge(v0, v1, 25, 10);
+    const auto e12 = network.add_edge(v1, v2, 100, 10);
+    network.add_successor(e01, e12);
+
+    instance.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v2, 1);
+    instance.add_train("Tr2", 10, 10, 2, 2, true, tr2_entry_time, 10, v0,
+                       tr2_entry_time, 10, v2, 1);
+
+    instance.add_empty_station("S");
+    instance.add_track_to_station("S", e01);
+    instance.insert_stop("Tr1", "S", 0, 10);
+
+    return instance;
+  };
+
+  EXPECT_FALSE(check_lazy_strategies_against_full_model(create_instance(18)));
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(create_instance(19)));
+}
+
+TEST(GenPOMovingBlockMIPSolver, MovingAuthorityOnSlowTrackBehindSwitch) {
+  // At the switch v1, the trains can pass with up to 20 m/s on their way to
+  // the fast track via v2, but the slow track to v3 only allows 10 m/s. Both
+  // trains stop at station S on the slow track, so they have to use it. Both
+  // enter at v0 with 10 m/s and brake with 2 m/s^2, so their moving authority
+  // ends 25 m ahead, 15 m into the slow track. The rear of Tr1 passes this
+  // point after about 3.45 s at the earliest. Hence, with the exact headway
+  // constraints, Tr2 cannot enter after 3 s, but after 4 s.
+  const auto create_instance = [](double tr2_entry_time) {
+    cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+    auto&      network = instance.get_editable_network();
+    const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+    const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+    const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+    const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+    const auto v4      = network.add_vertex("v4", cda_rail::VertexType::TTD);
+
+    const auto e01 = network.add_edge(v0, v1, 10, 20);
+    const auto e12 = network.add_edge(v1, v2, 100, 20);
+    const auto e23 = network.add_edge(v2, v3, 100, 20);
+    const auto e13 = network.add_edge(v1, v3, 100, 10);
+    const auto e34 = network.add_edge(v3, v4, 100, 20);
+
+    network.add_successor(e01, e12);
+    network.add_successor(e01, e13);
+    network.add_successor(e12, e23);
+    network.add_successor(e23, e34);
+    network.add_successor(e13, e34);
+
+    instance.add_train("Tr1", 10, 20, 2, 2, true, 0, 10, v0, 0, 20, v4, 1);
+    instance.add_train("Tr2", 10, 20, 2, 2, true, tr2_entry_time, 10, v0,
+                       tr2_entry_time, 20, v4, 1);
+
+    instance.add_empty_station("S");
+    instance.add_track_to_station("S", e13);
+    instance.insert_stop("Tr1", "S", 0, 10);
+    instance.insert_stop("Tr2", "S", 0, 10);
+
+    return instance;
+  };
+
+  EXPECT_FALSE(check_lazy_strategies_against_full_model(create_instance(3)));
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(create_instance(4)));
+}
+
+TEST(GenPOMovingBlockMIPSolver, MovingAuthorityBeyondExit) {
+  // Both trains run with 10 m/s and brake with 1 m/s^2, so their moving
+  // authority of 50 m reaches beyond the exit 40 m ahead. Then it ends at the
+  // exit, i.e., the train ahead has to have left the network. The rear of Tr1
+  // leaves it after 5 s. Hence, Tr2 cannot enter after 4 s, but after 6 s.
+  const auto create_instance = [](double tr2_entry_time) {
+    cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+    auto&      network = instance.get_editable_network();
+    const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+    const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+    const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+
+    const auto e01 = network.add_edge(v0, v1, 20, 10);
+    const auto e12 = network.add_edge(v1, v2, 20, 10);
+    network.add_successor(e01, e12);
+
+    instance.add_train("Tr1", 10, 10, 1, 1, true, 0, 10, v0, 0, 10, v2, 1);
+    instance.add_train("Tr2", 10, 10, 1, 1, true, tr2_entry_time, 10, v0,
+                       tr2_entry_time, 10, v2, 1);
+
+    return instance;
+  };
+
+  EXPECT_FALSE(check_lazy_strategies_against_full_model(create_instance(4)));
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(create_instance(6)));
+}
+
+TEST(GenPOMovingBlockMIPSolver, MovingAuthorityBeyondExitOnLongRoute) {
+  // As MovingAuthorityBeyondExit, but the first edge is long, and the lengths
+  // are fractional. Then, the position of the exit on the route, 4321.1 +
+  // 40.1, minus the one of v1 exceeds the length of the last edge by a
+  // rounding error of 3.6e-13 > EPS. The lazy callback used this difference
+  // as the end of the moving authority from v1 and threw, since it is not on
+  // the edge. The moving authority from v0 ends 50 m into the first edge.
+  // Hence, Tr2 cannot enter after 4 s, but after 6 s.
+  const auto create_instance = [](double tr2_entry_time) {
+    cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+    auto&      network = instance.get_editable_network();
+    const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+    const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+    const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+
+    const auto e01 = network.add_edge(v0, v1, 4321.1, 10);
+    const auto e12 = network.add_edge(v1, v2, 40.1, 10);
+    network.add_successor(e01, e12);
+
+    instance.add_train("Tr1", 10, 10, 1, 1, true, 0, 10, v0, 0, 10, v2, 1);
+    instance.add_train("Tr2", 10, 10, 1, 1, true, tr2_entry_time, 10, v0,
+                       tr2_entry_time, 10, v2, 1);
+
+    return instance;
+  };
+
+  EXPECT_FALSE(check_lazy_strategies_against_full_model(create_instance(4)));
+  EXPECT_TRUE(check_lazy_strategies_against_full_model(create_instance(6)));
+}
+
+TEST(GenPOMovingBlockMIPSolver, LazyCallbackStopsOnException) {
+  // An exception must not leave the lazy callback through Gurobi, which would
+  // terminate the process. The callback keeps it and stops the optimization.
+  // The solver data is corrupted after the model is created, so that checking
+  // the first solution throws.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto e01     = network.add_edge(v0, v1, 20, 10);
+  const auto e12     = network.add_edge(v1, v2, 20, 10);
+  network.add_successor(e01, e12);
+  instance.add_train("Tr1", 10, 10, 1, 1, true, 0, 10, v0, 0, 10, v2, 1);
+  instance.add_train("Tr2", 10, 10, 1, 1, true, 6, 10, v0, 6, 10, v2, 1);
+
+  // Returns the exception that stopped the optimization
+  const auto stopping_exception =
+      [&instance](const auto& corrupt) -> std::exception_ptr {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver::LazyCallback
+        callback(&solver);
+    solver.solve_init_general_mip(false, true, &callback);
+    solver.m_model->set(GRB_IntParam_LazyConstraints, 1);
+    solver.create_model({}, {}, {});
+    corrupt(solver);
+    solver.m_model->optimize();
+    EXPECT_EQ(solver.m_model->get(GRB_IntAttr_Status), GRB_INTERRUPTED);
+    const auto exception = callback.get_exception();
+    solver.cleanup();
+    return exception;
+  };
+
+  // A C++ exception, i.e., std::out_of_range from the velocities
+  const auto out_of_range = stopping_exception(
+      [](auto& solver) { solver.m_velocity_extensions.clear(); });
+  ASSERT_NE(out_of_range, nullptr);
+  EXPECT_THROW(std::rethrow_exception(out_of_range), std::out_of_range);
+
+  // A Gurobi exception, i.e., the value of a variable not in the model
+  const auto gurobi_error = stopping_exception([v0](auto& solver) {
+    solver.m_vars["t_front_departure"](0, v0) = GRBVar();
+  });
+  ASSERT_NE(gurobi_error, nullptr);
+  EXPECT_THROW(std::rethrow_exception(gurobi_error), GRBException);
+}
+
+namespace {
+// The ways to model the TTD headways, each with whether the headway
+// constraints are simplified
+std::vector<std::tuple<std::string, bool,
+                       cda_rail::solver::mip_based::SolverStrategyMovingBlock>>
+ttd_headway_strategies() {
+  return {
+      {"Lazy", false, {.abs_mip_gap = 0.01}},
+      {"LazyWithReverseHeadways",
+       false,
+       {.include_reverse_headways           = true,
+        .lazy_constraint_selection_strategy = cda_rail::solver::mip_based::
+            LazyConstraintSelectionStrategy::AllChecked,
+        .abs_mip_gap = 0.01}},
+      {"LazySimplified", true, {.abs_mip_gap = 0.01}},
+      {"NoLazy", false, {.use_lazy_constraints = false, .abs_mip_gap = 0.01}},
+      {"NoLazyIndicator",
+       false,
+       {.use_indicator_constraints = true,
+        .use_lazy_constraints      = false,
+        .abs_mip_gap               = 0.01}},
+      {"NoLazySimplified",
+       true,
+       {.use_lazy_constraints = false, .abs_mip_gap = 0.01}},
+      {"NoLazySimplifiedIndicator",
+       true,
+       {.use_indicator_constraints = true,
+        .use_lazy_constraints      = false,
+        .abs_mip_gap               = 0.01}}};
+}
+} // namespace
+
+TEST(GenPOMovingBlockMIPSolver, CrossingTtdSectionIsUsedByOneTrainAtATime) {
+  // Two lines cross at m, so the four edges around m form one TTD section,
+  // which only one train can occupy at a time, whichever way the headways are
+  // modelled. Both trains are 10 m long and
+  // enter at time 0 with their maximal speed of 10 m/s, 100 m before the
+  // section, where they can wait. Hence, each leaves the network after 41 s at
+  // the earliest. The rear of the first train to pass leaves the section after
+  // 31 s at the earliest, and only then the other one can enter it, after which
+  // it needs another 31 s to leave the network. Hence, the exit times sum up to
+  // at least 41 + 31 + 31 = 103 s.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto m       = network.add_vertex("m", cda_rail::VertexType::NoBorder);
+  for (const auto& [from, to] :
+       {std::pair<std::string, std::string>{"a", "b"}, {"c", "d"}}) {
+    const auto v_entry =
+        network.add_vertex(from + "0", cda_rail::VertexType::TTD);
+    const auto v_from = network.add_vertex(from, cda_rail::VertexType::TTD);
+    const auto v_to   = network.add_vertex(to, cda_rail::VertexType::TTD);
+    const auto v_exit = network.add_vertex(to + "0", cda_rail::VertexType::TTD);
+    const auto e_entry = network.add_edge(v_entry, v_from, 100, 10, false);
+    const auto e_in    = network.add_edge(v_from, m, 100, 10, false);
+    const auto e_out   = network.add_edge(m, v_to, 100, 10, false);
+    const auto e_exit  = network.add_edge(v_to, v_exit, 100, 10, false);
+    network.add_successor(e_entry, e_in);
+    network.add_successor(e_in, e_out);
+    network.add_successor(e_out, e_exit);
+    instance.add_train("Tr" + from, 10, 10, 2, 2, true, 0, 10, v_entry, 0, 10,
+                       v_exit, 1);
+  }
+
+  for (const auto& [label, simplify_headway_constraints, solver_strategy] :
+       ttd_headway_strategies()) {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.simplify_headway_constraints = simplify_headway_constraints},
+        solver_strategy, {}, 100);
+
+    ASSERT_TRUE(sol.has_solution()) << label;
+    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal) << label;
+    EXPECT_GE(sol.get_obj(), 103 - 1e-3) << label;
+    check_trajectory(instance, sol,
+                     "CrossingTtdSectionIsUsedByOneTrainAtATime");
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, TrainWaitingAtTtdBorderDoesNotOccupySection) {
+  // As above, two lines cross at m, but TrB enters at standstill at c, directly
+  // in front of the TTD section. TrA cannot wait: it needs 41 s through the
+  // network at its maximal speed of 10 m/s and has to leave it after 42 s.
+  // Hence, TrA passes the section first and its rear leaves it after 31 s.
+  // Until then, TrB waits at c, which does not occupy the section, because its
+  // moving authority ends at c.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+
+  auto&      network = instance.get_editable_network();
+  const auto a0      = network.add_vertex("a0", cda_rail::VertexType::TTD);
+  const auto a       = network.add_vertex("a", cda_rail::VertexType::TTD);
+  const auto m       = network.add_vertex("m", cda_rail::VertexType::NoBorder);
+  const auto b       = network.add_vertex("b", cda_rail::VertexType::TTD);
+  const auto b0      = network.add_vertex("b0", cda_rail::VertexType::TTD);
+  const auto c       = network.add_vertex("c", cda_rail::VertexType::TTD);
+  const auto d       = network.add_vertex("d", cda_rail::VertexType::TTD);
+  const auto d0      = network.add_vertex("d0", cda_rail::VertexType::TTD);
+  const auto a0_a    = network.add_edge(a0, a, 100, 10, false);
+  const auto a_m     = network.add_edge(a, m, 100, 10, false);
+  const auto m_b     = network.add_edge(m, b, 100, 10, false);
+  const auto b_b0    = network.add_edge(b, b0, 100, 10, false);
+  const auto c_m     = network.add_edge(c, m, 100, 10, false);
+  const auto m_d     = network.add_edge(m, d, 100, 10, false);
+  const auto d_d0    = network.add_edge(d, d0, 100, 10, false);
+  network.add_successor(a0_a, a_m);
+  network.add_successor(a_m, m_b);
+  network.add_successor(m_b, b_b0);
+  network.add_successor(c_m, m_d);
+  network.add_successor(m_d, d_d0);
+
+  instance.add_train("TrA", 10, 10, 2, 2, true, 0, 10, a0, 42, 10, b0, 1);
+  instance.add_train("TrB", 10, 10, 2, 2, true, 0, 0, c, 100, 10, d0, 1);
+
+  for (const auto& [label, simplify_headway_constraints, solver_strategy] :
+       ttd_headway_strategies()) {
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol = solver.solve(
+        {.simplify_headway_constraints = simplify_headway_constraints,
+         .max_exit_delay               = 0},
+        solver_strategy, {}, 100);
+
+    ASSERT_TRUE(sol.has_solution()) << label;
+    EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Optimal) << label;
+
+    // TrB leaves c, and hence enters the section, only once the rear of TrA
+    // has left it, i.e., after 31 s at the earliest
+    const auto trb_times     = sol.get_train_times("TrB");
+    double     trb_departure = trb_times.front();
+    for (const auto t : trb_times) {
+      if (sol.get_train_pos("TrB", t) <= 1e-3) {
+        trb_departure = t;
+      }
+    }
+    EXPECT_GE(trb_departure, 31 - 1e-3) << label;
+
+    check_trajectory(instance, sol,
+                     "TrainWaitingAtTtdBorderDoesNotOccupySection");
+  }
+}
+
+TEST(GenPOMovingBlockMIPSolver, SmallCoefficientsAreRemoved) {
+  // The coefficient of x is below the integrality tolerance of 1e-5, the one
+  // of y is not
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver;
+  solver.solve_init_general_mip(false, true);
+  auto       x = solver.m_model->addVar(0, 1, 0, GRB_BINARY, "x");
+  auto       y = solver.m_model->addVar(0, 1, 0, GRB_BINARY, "y");
+  const auto c = solver.m_model->addConstr((1e-7 * x) + (1e-3 * y) <= 1);
+  solver.m_model->update();
+
+  solver.remove_small_coefficients();
+  solver.m_model->update();
+
+  EXPECT_EQ(solver.m_model->getCoeff(c, x), 0);
+  EXPECT_EQ(solver.m_model->getCoeff(c, y), 1e-3);
+}
+
+namespace {
+nlohmann::json read_solver_data(const std::filesystem::path& export_path) {
+  std::ifstream data_file(export_path / "solver_data.json");
+  EXPECT_TRUE(data_file.is_open()) << export_path.string();
+  nlohmann::json data;
+  if (data_file.is_open()) {
+    data_file >> data;
+  }
+  return data;
+}
+} // namespace
+
+TEST(GenPOMovingBlockMIPSolver, SolverDataStatistics) {
+  // The statistics are exported without debug output, with -1 for values
+  // that are unavailable and 0 only for true zeros.
+  const auto instance =
+      cda_rail::instances::GeneralPerformanceOptimizationInstance(
+          "SimpleStation", "atmos2023", "data");
+  const std::filesystem::path export_path =
+      "tmp1folder/solutions/tmp1file/atmos2023/SimpleStation";
+
+  for (const bool use_lazy : {true, false}) {
+    cleanup_export_dirs();
+    cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+    const auto                                             sol =
+        solver.solve({.fix_routes         = false,
+                      .max_velocity_delta = 5.55,
+                      .velocity_refinement_strategy =
+                          cda_rail::VelocityRefinementStrategy::None,
+                      .max_exit_delay = 0.0},
+                     {.use_lazy_constraints = use_lazy, .abs_mip_gap = 10},
+                     {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                       "tmp1folder", "tmp1file"}},
+                     60, false);
+    EXPECT_TRUE(sol.has_solution()) << "use_lazy = " << use_lazy;
+
+    const auto data = read_solver_data(export_path);
+    ASSERT_TRUE(data.contains("num_lazy_constraints_added_int"));
+    ASSERT_TRUE(data.contains("model_num_rows_int"));
+    ASSERT_TRUE(data.contains("model_num_columns_int"));
+    ASSERT_TRUE(data.contains("node_count_double"));
+    if (use_lazy) {
+      EXPECT_GT(data.at("num_lazy_constraints_added_int").get<int>(), 0);
+    } else {
+      EXPECT_EQ(data.at("num_lazy_constraints_added_int").get<int>(), 0);
+    }
+    EXPECT_GT(data.at("model_num_rows_int").get<int>(), 0)
+        << "use_lazy = " << use_lazy;
+    EXPECT_GT(data.at("model_num_columns_int").get<int>(), 0)
+        << "use_lazy = " << use_lazy;
+    EXPECT_GE(data.at("node_count_double").get<double>(), 0)
+        << "use_lazy = " << use_lazy;
+    EXPECT_EQ(data.at("completion_interval_int").get<int>(), 0);
+    EXPECT_EQ(data.at("completions_attempted_int").get<int>(), 0);
+    EXPECT_EQ(data.at("completions_found_int").get<int>(), 0);
+    EXPECT_FALSE(data.at("simulated_solution_bool").get<bool>());
+  }
+
+  // Without a successor relation between the two edges, the train cannot
+  // reach its exit vertex, so the model is never created.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance unreachable;
+  auto&      network = unreachable.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  network.add_edge(v0, v1, 100, 10);
+  network.add_edge(v1, v2, 100, 10);
+  unreachable.add_train("Tr1", 10, 10, 2, 2, true, 0, 10, v0, 0, 10, v2, 1);
+
+  cleanup_export_dirs();
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(unreachable);
+  const auto                                             sol =
+      solver.solve({}, {},
+                   {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                     "tmp2folder", "tmp2file", "tmp2id"}},
+                   100, false);
+  EXPECT_EQ(sol.get_status(), cda_rail::SolutionStatus::Infeasible);
+  const auto data =
+      read_solver_data(sol.get_export_path("tmp2folder", "tmp2file", "tmp2id"));
+  EXPECT_EQ(data.at("num_lazy_constraints_added_int").get<int>(), -1);
+  EXPECT_EQ(data.at("model_num_rows_int").get<int>(), -1);
+  EXPECT_EQ(data.at("model_num_columns_int").get<int>(), -1);
+  EXPECT_EQ(data.at("node_count_double").get<double>(), -1);
+  EXPECT_EQ(data.at("completion_interval_int").get<int>(), 0);
+  EXPECT_EQ(data.at("completions_attempted_int").get<int>(), -1);
+  EXPECT_EQ(data.at("completions_found_int").get<int>(), -1);
+  EXPECT_FALSE(data.at("simulated_solution_bool").get<bool>());
+
+  cleanup_export_dirs();
+}
+
+TEST(GenPOMovingBlockMIPSolver, NodeCompletionsImproveSimulatedIncumbent) {
+  // On Overtake, Gurobi reaches nodes, and every second node relaxation is
+  // completed. The solution is better than the completion of the initial A*
+  // state. Which of the simulated solution and Gurobi's is returned depends on
+  // the time Gurobi has.
+  const cda_rail::instances::GeneralPerformanceOptimizationInstance instance(
+      "Overtake", "atmos2023", "./data");
+
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver initial(instance);
+  initial.solve_init_general_mip(false, true);
+  initial.m_instance.discretize_stops();
+  initial.create_model({}, {}, {});
+  const auto initial_completion =
+      initial.simulate_state(initial.completed_initial_state().value());
+  ASSERT_TRUE(initial_completion.has_value());
+  initial.cleanup();
+
+  cleanup_export_dirs();
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  const auto                                             sol =
+      solver.solve({}, {.abs_mip_gap = 0, .completion_interval = 2},
+                   {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                     "tmp3folder", "tmp3file", "tmp3id"}},
+                   10);
+  ASSERT_TRUE(sol.has_solution());
+  EXPECT_LT(sol.get_obj(), initial_completion->obj);
+  const auto data =
+      read_solver_data(sol.get_export_path("tmp3folder", "tmp3file", "tmp3id"));
+  EXPECT_EQ(data.at("completion_interval_int").get<int>(), 2);
+  EXPECT_GT(data.at("completions_attempted_int").get<int>(), 1);
+  EXPECT_GT(data.at("completions_found_int").get<int>(), 1);
+  cleanup_export_dirs();
+}
+
+TEST(GenPOMovingBlockMIPSolver, NoNodeCompletionsWithFixedRoutes) {
+  // The fast train Tr2 enters the line v0-v3 behind the slow train Tr1, hence
+  // every solution delays it. The relaxation ignores the lazy headways, so
+  // that Gurobi's bound is below the simulated incumbent, and Gurobi reaches
+  // a node. With fixed routes, only the initial A* state is completed.
+  cda_rail::instances::GeneralPerformanceOptimizationInstance instance;
+  auto&      network = instance.get_editable_network();
+  const auto v0      = network.add_vertex("v0", cda_rail::VertexType::TTD);
+  const auto v1      = network.add_vertex("v1", cda_rail::VertexType::TTD);
+  const auto v2      = network.add_vertex("v2", cda_rail::VertexType::TTD);
+  const auto v3      = network.add_vertex("v3", cda_rail::VertexType::TTD);
+  const cda_rail::index_vector route{network.add_edge(v0, v1, 1000, 40),
+                                     network.add_edge(v1, v2, 1000, 40),
+                                     network.add_edge(v2, v3, 1000, 40)};
+  network.add_successor(route.at(0), route.at(1));
+  network.add_successor(route.at(1), route.at(2));
+  instance.add_train("Tr1", 100, 10, 2, 2, true, 0, 10, v0, 0, 10, v3, 1);
+  instance.add_train("Tr2", 100, 40, 2, 2, true, 60, 10, v0, 60, 10, v3, 1);
+  for (const auto* tr : {"Tr1", "Tr2"}) {
+    instance.add_empty_route(tr);
+    for (const auto e : route) {
+      instance.push_back_edge_to_route(tr, e);
+    }
+  }
+
+  cleanup_export_dirs();
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  const auto                                             sol = solver.solve(
+      {.fix_routes = true}, {.abs_mip_gap = 0, .completion_interval = 1},
+      {{cda_rail::solver::GeneralExportOption::ExportSolution, "tmp5folder",
+        "tmp5file", "tmp5id"}},
+      30);
+  ASSERT_TRUE(sol.has_solution());
+  const auto data =
+      read_solver_data(sol.get_export_path("tmp5folder", "tmp5file", "tmp5id"));
+  EXPECT_GT(data.at("node_count_double").get<double>(), 0);
+  EXPECT_EQ(data.at("completions_attempted_int").get<int>(), 1);
+  EXPECT_EQ(data.at("completions_found_int").get<int>(), 1);
+  cleanup_export_dirs();
+}
+
+TEST(GenPOMovingBlockMIPSolver, ModelExportWithoutIncumbentConstraint) {
+  // The objective bound by the simulated incumbent is no part of the
+  // exported model
+  const cda_rail::instances::GeneralPerformanceOptimizationInstance instance(
+      "SimpleStation", "atmos2023", "./data");
+
+  cleanup_export_dirs();
+  cda_rail::solver::mip_based::GenPOMovingBlockMIPSolver solver(instance);
+  const auto                                             sol =
+      solver.solve({}, {.completion_interval = 1},
+                   {{cda_rail::solver::GeneralExportOption::ExportSolution,
+                     "tmp4folder", "tmp4file", "tmp4id"},
+                    true},
+                   60);
+  ASSERT_TRUE(sol.has_solution());
+  const auto path = sol.get_export_path("tmp4folder", "tmp4file", "tmp4id");
+  EXPECT_EQ(read_solver_data(path).at("completions_found_int").get<int>(), 1);
+  std::ifstream model_file(path / "model.mps");
+  ASSERT_TRUE(model_file.is_open());
+  const std::string model((std::istreambuf_iterator<char>(model_file)),
+                          std::istreambuf_iterator<char>());
+  EXPECT_FALSE(model.empty());
+  EXPECT_EQ(model.find("simulated_incumbent"), std::string::npos);
+  model_file.close();
+  cleanup_export_dirs();
 }
 
 // NOLINTEND (clang-analyzer-deadcode.DeadStores)

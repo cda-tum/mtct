@@ -1,0 +1,6 @@
+reviews:
+  path_filters:
+    - "!**/test/*/**"
+    - "!**.old"
+    - "!**.TODO"
+  poem: true

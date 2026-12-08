@@ -2,59 +2,56 @@ add_library(
   ${PROJECT_NAME}
   ${PROJECT_SOURCE_DIR}/include/EOMHelper.hpp
   EOMHelper.cpp
+  ${PROJECT_SOURCE_DIR}/include/StringHelper.hpp
+  StringHelper.cpp
+  ${PROJECT_SOURCE_DIR}/include/GeneralHelper.hpp
+  GeneralHelper.cpp
   ${PROJECT_SOURCE_DIR}/include/Definitions.hpp
   ${PROJECT_SOURCE_DIR}/include/VSSModel.hpp
   ${PROJECT_SOURCE_DIR}/include/CustomExceptions.hpp
   ${PROJECT_SOURCE_DIR}/include/datastructure/RailwayNetwork.hpp
+  datastructure/RailwayNetwork_helper.cpp
   datastructure/RailwayNetwork.cpp
   ${PROJECT_SOURCE_DIR}/include/datastructure/Train.hpp
   datastructure/Train.cpp
   ${PROJECT_SOURCE_DIR}/include/datastructure/Timetable.hpp
-  ${PROJECT_SOURCE_DIR}/include/datastructure/GeneralTimetable.hpp
   datastructure/Timetable.cpp
   ${PROJECT_SOURCE_DIR}/include/datastructure/Station.hpp
   datastructure/Station.cpp
   ${PROJECT_SOURCE_DIR}/include/datastructure/Route.hpp
   datastructure/Route.cpp
   ${PROJECT_SOURCE_DIR}/include/probleminstances/GeneralProblemInstance.hpp
+  probleminstances/GeneralProblemInstance.cpp
   ${PROJECT_SOURCE_DIR}/include/probleminstances/GeneralPerformanceOptimizationInstance.hpp
-  ${PROJECT_SOURCE_DIR}/include/probleminstances/VSSGenerationTimetable.hpp
-  probleminstances/VSSGenerationTimetable.cpp
-  probleminstances/SolVSSGenerationTimetable.cpp
   probleminstances/GeneralPerformanceOptimizationInstance.cpp
+  probleminstances/GeneralPerformanceOptimizationInstance_Evaluation.cpp
+  ${PROJECT_SOURCE_DIR}/include/FixedSizeVector.hpp
   ${PROJECT_SOURCE_DIR}/include/MultiArray.hpp
-  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/VSSGenTimetableSolver.hpp
   ${PROJECT_SOURCE_DIR}/include/solver/GeneralSolver.hpp
-  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/GeneralMIPSolver.hpp
-  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/GenPOMovingBlockMIPSolver.hpp
+  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/VSSGenTimetableSolver.hpp
   solver/mip-based/VSSGenTimetableSolver_general.cpp
   solver/mip-based/VSSGenTimetableSolver_fixedRoutes.cpp
   solver/mip-based/VSSGenTimetableSolver_freeRoutes.cpp
   solver/mip-based/VSSGenTimetableSolver_helper.cpp
   solver/mip-based/VSSGenTimetableSolver_MovingBlockInformation.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/GeneralMIPSolver.hpp
+  ${PROJECT_SOURCE_DIR}/include/solver/mip-based/GenPOMovingBlockMIPSolver.hpp
   solver/mip-based/GenPOMovingBlockMIPSolver.cpp
   solver/mip-based/GenPOMovingBlockMIPSolver_SolutionExtraction.cpp
   solver/mip-based/GenPOMovingBlockMIPSolver_Lazy.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/SimulationInstance.hpp
-  simulation/SimulationInstance.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/RoutingSolution.hpp
-  simulation/RoutingSolution.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/RoutingSolutionSet.hpp
-  simulation/RoutingSolutionSet.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/RoutingSolver.hpp
-  simulation/RoutingSolver.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/SolverResult.hpp
-  simulation/SolverResult.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/EdgeTrajectory.hpp
-  simulation/EdgeTrajectory.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/TrainTrajectory.hpp
-  simulation/TrainTrajectory.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/TrainTrajectorySet.hpp
-  simulation/TrainTrajectorySet.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/SpeedTargets.hpp
-  simulation/SpeedTargets.cpp
-  ${PROJECT_SOURCE_DIR}/include/simulation/Objectives.hpp
-  simulation/Objectives.cpp)
+  solver/mip-based/GenPOMovingBlockMIPSolver_WarmStart.cpp
+  ${PROJECT_SOURCE_DIR}/include/simulator/GeneralSimulator.hpp
+  simulator/GeneralSimulator.cpp
+  ${PROJECT_SOURCE_DIR}/include/simulator/GreedySimulator.hpp
+  simulator/GreedySimulator.cpp
+  ${PROJECT_SOURCE_DIR}/include/simulator/EventSimulator.hpp
+  simulator/EventSimulator.cpp
+  ${PROJECT_SOURCE_DIR}/include/simulator/GreedyHeuristic.hpp
+  simulator/GreedyHeuristic.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/astar-based/GenPOMovingBlockAStarSolver.hpp
+  solver/astar-based/GenPOMovingBlockAStarSolver.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/astar-based/CompletionHeuristic.hpp
+  solver/astar-based/CompletionHeuristic.cpp)
 
 # set include directories
 target_include_directories(${PROJECT_NAME} PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -74,16 +71,12 @@ target_link_libraries(${PROJECT_NAME} PUBLIC tinyxml2::tinyxml2)
 add_subdirectory(${PROJECT_SOURCE_DIR}/extern/json extern/json)
 target_link_libraries(${PROJECT_NAME} PUBLIC nlohmann_json)
 
-# add gsl
-add_subdirectory(${PROJECT_SOURCE_DIR}/extern/gsl extern/gsl)
-target_link_libraries(${PROJECT_NAME} PUBLIC Microsoft.GSL::GSL)
+# add cli11
+add_subdirectory(${PROJECT_SOURCE_DIR}/extern/cli11 extern/cli11)
 
 # add plog
 add_subdirectory(${PROJECT_SOURCE_DIR}/extern/plog extern/plog)
 target_link_libraries(${PROJECT_NAME} PUBLIC plog::plog)
-
-# Include openGA
-target_include_directories(${PROJECT_NAME} PUBLIC ${PROJECT_SOURCE_DIR}/extern/openGA/src)
 
 # add gtest for FRIEND_TEST
 add_subdirectory(${PROJECT_SOURCE_DIR}/extern/googletest extern/googletest)

@@ -1,6 +1,3 @@
-[submodule "googletest"]
-	path = googletest
-	url = https://github.com/google/googletest.git
 [submodule "extern/googletest"]
 	path = extern/googletest
 	url = https://github.com/google/googletest.git
@@ -10,12 +7,12 @@
 [submodule "extern/json"]
 	path = extern/json
 	url = https://github.com/nlohmann/json.git
-[submodule "extern/gsl"]
-	path = extern/gsl
-	url = https://github.com/microsoft/GSL.git
 [submodule "extern/plog"]
 	path = extern/plog
 	url = https://github.com/SergiusTheBest/plog.git
+[submodule "extern/cli11"]
+	path = extern/cli11
+	url = https://github.com/CLIUtils/CLI11
 [submodule "extern/openGA"]
 	path = extern/openGA
 	url = https://github.com/Arash-codedev/openGA.git

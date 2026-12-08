@@ -3,29 +3,21 @@ updates:
   - package-ecosystem: "gitsubmodule"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "friday"
-      time: "06:00"
+      interval: "cron"
+      cronjob: "0 4 8 * *"
       timezone: "Europe/Vienna"
-    reviewers:
+    groups:
+      all-submodules:
+        patterns:
+          - "*"
+    assignees:
       - "sengels-tum"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "friday"
-      time: "06:00"
+      interval: "cron"
+      cronjob: "0 4 1 * *"
       timezone: "Europe/Vienna"
-    reviewers:
-      - "sengels-tum"
-
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "friday"
-      time: "06:00"
-      timezone: "Europe/Vienna"
-    reviewers:
+    assignees:
       - "sengels-tum"
