@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 #include <chrono>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -619,6 +620,23 @@ TEST(GenPOMovingBlockSimulationSolver, RejectsInvalidSearchParameters) {
   EXPECT_NO_THROW((void)solver.genetic_search(
       {.population = 1, .gen_max = 2, .n_elite = 0, .xover_frac = 0.4}, false,
       limits));
+}
+
+TEST(GenPOMovingBlockSimulationSolver, LocalSearchTerminatesForSubnormalRange) {
+  // Rounding keeps 0.9 * 2 * denorm_min at 2 * denorm_min, so the sampling
+  // range must still contract to the abort fraction after the first candidate
+  const auto               instance = one_edge_instance({0});
+  const SimulationInstance simulation_instance(instance, 50);
+  RoutingSolver            solver(simulation_instance, 42);
+  const auto               rnd  = [] { return 0.5; };
+  constexpr auto           tiny = std::numeric_limits<double>::denorm_min();
+  const LocalParams        params{.start_sampling_range_fraction = 2 * tiny,
+                                  .abort_sampling_range_fraction = tiny,
+                                  .contraction_coeff             = 0.9};
+
+  (void)solver.local_search(
+      random_routing_solution_set(simulation_instance, rnd), params, {}, rnd);
+  EXPECT_EQ(solver.get_evaluations(), 2);
 }
 
 TEST(GenPOMovingBlockSimulationSolver, NeedsTimeLimitOrStallTime) {

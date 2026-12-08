@@ -165,7 +165,9 @@ cda_rail::solver::simulation_based::RoutingSolver::local_search(
         current.get_score_set().get_score()) {
       current = std::move(candidate);
     } else {
-      fraction *= params.contraction_coeff;
+      // Rounding might keep a subnormal fraction from contracting
+      fraction = std::min(fraction * params.contraction_coeff,
+                          std::nextafter(fraction, 0.0));
     }
   }
   return current;
