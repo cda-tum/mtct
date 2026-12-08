@@ -13,3 +13,6 @@
 [submodule "extern/cli11"]
 	path = extern/cli11
 	url = https://github.com/CLIUtils/CLI11
+[submodule "extern/openGA"]
+	path = extern/openGA
+	url = https://github.com/Arash-codedev/openGA.git

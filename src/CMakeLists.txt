@@ -51,7 +51,21 @@ add_library(
   ${PROJECT_SOURCE_DIR}/include/solver/astar-based/GenPOMovingBlockAStarSolver.hpp
   solver/astar-based/GenPOMovingBlockAStarSolver.cpp
   ${PROJECT_SOURCE_DIR}/include/solver/astar-based/CompletionHeuristic.hpp
-  solver/astar-based/CompletionHeuristic.cpp)
+  solver/astar-based/CompletionHeuristic.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/SimulationInstance.hpp
+  solver/simulation-based/SimulationInstance.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/RoutingSolution.hpp
+  solver/simulation-based/RoutingSolution.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/TrainTrajectory.hpp
+  solver/simulation-based/TrainTrajectory.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/TrainTrajectorySet.hpp
+  solver/simulation-based/TrainTrajectorySet.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/SolverResult.hpp
+  solver/simulation-based/SolverResult.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/RoutingSolver.hpp
+  solver/simulation-based/RoutingSolver.cpp
+  ${PROJECT_SOURCE_DIR}/include/solver/simulation-based/GenPOMovingBlockSimulationSolver.hpp
+  solver/simulation-based/GenPOMovingBlockSimulationSolver.cpp)
 
 # set include directories
 target_include_directories(${PROJECT_NAME} PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -73,6 +87,9 @@ target_link_libraries(${PROJECT_NAME} PUBLIC nlohmann_json)
 
 # add cli11
 add_subdirectory(${PROJECT_SOURCE_DIR}/extern/cli11 extern/cli11)
+
+# add openGA, which is header-only and only included by the simulation-based solver
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/extern/openGA/src)
 
 # add plog
 add_subdirectory(${PROJECT_SOURCE_DIR}/extern/plog extern/plog)

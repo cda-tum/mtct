@@ -20,6 +20,8 @@ add_library(
   options_mb_mip.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/options_mb_astar.hpp
   options_mb_astar.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/options_mb_sim.hpp
+  options_mb_sim.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/options_vss_mip.hpp
   options_vss_mip.cpp)
 

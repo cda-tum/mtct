@@ -7,12 +7,14 @@
 #include "options_common.hpp"
 #include "options_mb_astar.hpp"
 #include "options_mb_mip.hpp"
+#include "options_mb_sim.hpp"
 #include "options_vss_mip.hpp"
 #include "probleminstances/GeneralPerformanceOptimizationInstance.hpp"
 #include "solver/GeneralSolver.hpp"
 #include "solver/astar-based/GenPOMovingBlockAStarSolver.hpp"
 #include "solver/mip-based/GenPOMovingBlockMIPSolver.hpp"
 #include "solver/mip-based/VSSGenTimetableSolver.hpp"
+#include "solver/simulation-based/GenPOMovingBlockSimulationSolver.hpp"
 
 #include <iostream>
 #include <memory>
@@ -32,7 +34,7 @@
 namespace {
 using cda_rail::cli::Session;
 
-// The settings of the three solver subcommands are held by a shared_ptr
+// The settings of the solver subcommands are held by a shared_ptr
 // because the callback of a subcommand runs after the function that added it
 // has returned, so it cannot capture a local by reference.
 void add_mb_mip_command(CLI::App& solve_cmd, Session& session) {
@@ -101,6 +103,39 @@ void add_mb_astar_command(CLI::App& solve_cmd, Session& session) {
             solution),
         settings->dt, solution_settings, solver.get_solver_data(),
         hash_identifier(generate_mb_astar_identifier(*settings)));
+  });
+}
+
+void add_mb_sim_command(CLI::App& solve_cmd, Session& session) {
+  auto* mb_sim_cmd = solve_cmd.add_subcommand(
+      "mb-sim", "Route the trains under moving block control by searching "
+                "decisions of a microscopic simulation");
+  auto settings = std::make_shared<cda_rail::cli::MbSimSettings>();
+  cda_rail::cli::add_mb_sim_options(*mb_sim_cmd, *settings);
+
+  mb_sim_cmd->callback([&session, settings] {
+    using namespace cda_rail::cli;
+    const auto working_directory = session.working_directory().string();
+    finalize_mb_sim_settings(*settings);
+    log_mb_sim_settings(*settings, working_directory);
+
+    cda_rail::solver::simulation_based::GenPOMovingBlockSimulationSolver solver(
+        session.instance());
+    const auto solution_settings =
+        general_solution_settings(settings->exporting, working_directory);
+    PLOGI << "Solving...";
+    const auto solution = solver.solve(
+        mb_sim_model_detail(*settings), mb_sim_solver_strategy(*settings),
+        solution_settings, settings->solving.time_limit,
+        settings->solving.debug_output, true);
+    log_solution_status(solution.get_status(), solution.get_obj());
+    log_solution_evaluation(solution);
+    session.set_solution(
+        std::make_unique<
+            cda_rail::instances::SolGeneralPerformanceOptimizationInstance>(
+            solution),
+        std::nullopt, solution_settings, solver.get_solver_data(),
+        hash_identifier(generate_mb_sim_identifier(*settings)));
   });
 }
 
@@ -176,6 +211,7 @@ void cda_rail::cli::add_solve_commands(CLI::App& app, Session& session) {
 
   add_mb_mip_command(*solve_cmd, session);
   add_mb_astar_command(*solve_cmd, session);
+  add_mb_sim_command(*solve_cmd, session);
   add_vss_mip_command(*solve_cmd, session);
 }
 

@@ -28,9 +28,10 @@ macro(ADD_SIM_EXECUTABLE appname)
   set_static_link_options_on_mingw(${PROJECT_NAME}_${appname})
 endmacro()
 
-# The interactive app; its library also holds the option blocks that the three apps below share with it.
+# The interactive app; its library also holds the option blocks that the apps below share with it.
 add_subdirectory(cli)
 
 add_sim_executable(gen_po_moving_block_astar_testing ${PROJECT_NAME}_cli_lib)
 add_sim_executable(gen_po_moving_block_mip_testing ${PROJECT_NAME}_cli_lib)
+add_sim_executable(gen_po_moving_block_simulation_testing ${PROJECT_NAME}_cli_lib)
 add_sim_executable(vss_generation_timetable_mip_testing ${PROJECT_NAME}_cli_lib)

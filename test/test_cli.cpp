@@ -12,6 +12,7 @@
 #include "options_common.hpp"
 #include "options_mb_astar.hpp"
 #include "options_mb_mip.hpp"
+#include "options_mb_sim.hpp"
 #include "options_vss_mip.hpp"
 #include "probleminstances/GeneralPerformanceOptimizationInstance.hpp"
 #include "simulator/GeneralSimulator.hpp"
@@ -20,6 +21,7 @@
 #include "solver/astar-based/GenPOMovingBlockAStarSolver.hpp"
 #include "solver/mip-based/GenPOMovingBlockMIPSolver.hpp"
 #include "solver/mip-based/VSSGenTimetableSolver.hpp"
+#include "solver/simulation-based/GenPOMovingBlockSimulationSolver.hpp"
 
 #include "gtest/gtest.h"
 #include <algorithm>
@@ -803,6 +805,38 @@ TEST_F(CliTest, SolveWithTheAStarSearch) {
   run(session, "instance check");
 }
 
+TEST_F(CliTest, SolveAndEvaluateWithTheSimulationBasedSearch) {
+  // The train stops on its way, so that its station delay is logged as well.
+  cda_rail::cli::Session session{directory};
+  build_solvable_instance(session);
+  run(session, "station add Central");
+  run(session, "station add-track Central v0 v1");
+  run(session, "train stop add ICE1 Central -t 60 -d 30");
+
+  run(session, "solve mb-sim --seed 1 --max-stall-time 1 -t 5 "
+               "--export-solution --solution-export-subdirectory "
+               "cli-test-solutions --evaluate --evaluation-dt 6");
+
+  expect_solution_exported(directory);
+  ASSERT_TRUE(session.has_solution());
+  EXPECT_EQ(session.solution().get_status(),
+            cda_rail::SolutionStatus::Feasible);
+  const auto evaluation = exported_evaluation(session, directory);
+  ASSERT_TRUE(evaluation.has_value());
+  // NOLINTBEGIN(bugprone-unchecked-optional-access)
+  EXPECT_EQ(evaluation->dt, 6);
+  EXPECT_TRUE(evaluation->trajectory.success);
+  EXPECT_TRUE(evaluation->greedy.success);
+  EXPECT_EQ(evaluation->trajectory.stop_delays.at(0).size(), 1);
+  // NOLINTEND(bugprone-unchecked-optional-access)
+  // As for the moving block MIP, a later evaluation needs a time step given
+  EXPECT_THROW(session.evaluate_solution(std::nullopt),
+               cda_rail::exceptions::InvalidInputException);
+  // Solving must leave the session untouched and usable.
+  EXPECT_EQ(session.const_instance().get_const_train_list().size(), 1);
+  run(session, "instance check");
+}
+
 TEST_F(CliTest, SolveWithTheMovingBlockMip) {
   cda_rail::cli::Session session{directory};
   build_solvable_instance(session);
@@ -970,6 +1004,7 @@ TEST_F(CliTest, ExportingAfterSolvingEqualsExportingWhileSolving) {
   for (const std::string solve : {
            "solve mb-mip -t 60",
            "solve mb-astar --dt 10",
+           "solve mb-sim --seed 1 --max-stall-time 1 -t 5",
            "solve vss-mip -c 15 -t 60",
        }) {
     std::filesystem::remove_all(directory / "solutions");
@@ -1569,6 +1604,88 @@ TEST(CliOptions, MbAStarGeneratedIdentifier) {
             cda_rail::cli::hash_identifier(all_settings));
 }
 
+TEST(CliOptions, MbSimSettings) {
+  cda_rail::cli::MbSimSettings settings;
+  CLI::App                     app;
+  cda_rail::cli::add_mb_sim_options(app, settings);
+  app.parse(std::string{
+      "-x 100 -m grasp --max-stall-time 3 --seed 7 --local-start-fraction 0.5 "
+      "--local-abort-fraction 0.01 --local-contraction 0.9 "
+      "--greedy-train-stall-time 20 --genetic-population 30 "
+      "--genetic-generations 40 --genetic-stall-generations 5 "
+      "--genetic-elite 2 --genetic-crossover-fraction 0.6 "
+      "--genetic-mutation-rate 0.2 --genetic-multithread"});
+
+  EXPECT_DOUBLE_EQ(settings.max_exit_delay, 100);
+  EXPECT_EQ(settings.search_method,
+            cda_rail::solver::simulation_based::SearchMethod::Grasp);
+  EXPECT_EQ(settings.max_stall_time, 3);
+  EXPECT_EQ(settings.seed, 7);
+  EXPECT_DOUBLE_EQ(settings.local_params.start_sampling_range_fraction, 0.5);
+  EXPECT_DOUBLE_EQ(settings.local_params.abort_sampling_range_fraction, 0.01);
+  EXPECT_DOUBLE_EQ(settings.local_params.contraction_coeff, 0.9);
+  EXPECT_EQ(settings.greedy_train_stall_time, 20);
+  EXPECT_EQ(settings.genetic_params.population, 30);
+  EXPECT_EQ(settings.genetic_params.gen_max, 40);
+  EXPECT_EQ(settings.genetic_params.stall_max, 5);
+  EXPECT_EQ(settings.genetic_params.n_elite, 2);
+  EXPECT_DOUBLE_EQ(settings.genetic_params.xover_frac, 0.6);
+  EXPECT_DOUBLE_EQ(settings.genetic_params.mut_rate, 0.2);
+  EXPECT_TRUE(settings.genetic_params.is_multithread);
+}
+
+TEST(CliOptions, MbSimRejectsInvalidValues) {
+  for (const std::string invalid : {
+           "-m Unknown",
+           "-x -1",
+           "--local-contraction 1.5",
+           "--local-contraction 1",
+           "--local-abort-fraction 0",
+           "--genetic-population 0",
+           "--genetic-crossover-fraction 0",
+           "--export-lp-model",
+       }) {
+    cda_rail::cli::MbSimSettings settings;
+    CLI::App                     app;
+    cda_rail::cli::add_mb_sim_options(app, settings);
+    EXPECT_THROW(app.parse(invalid), CLI::ParseError) << invalid;
+  }
+}
+
+TEST(CliOptions, MbSimEvaluationNeedsATimeStep) {
+  // The simulation steps of one second are not used for the evaluation
+  cda_rail::cli::MbSimSettings settings;
+  CLI::App                     app;
+  cda_rail::cli::add_mb_sim_options(app, settings);
+  EXPECT_THROW(app.parse(std::string{"-o -e sub --evaluate"}), CLI::ParseError);
+
+  app.parse(std::string{"-o -e sub --evaluate --evaluation-dt 6"});
+  cda_rail::cli::finalize_mb_sim_settings(settings);
+  EXPECT_EQ(cda_rail::cli::general_solution_settings(settings.exporting, "wd")
+                .evaluation_time_step,
+            6);
+}
+
+TEST(CliOptions, MbSimGeneratedIdentifier) {
+  cda_rail::cli::MbSimSettings settings;
+  CLI::App                     app;
+  cda_rail::cli::add_mb_sim_options(app, settings);
+  app.parse(std::string{"-o -e my-solutions -g"});
+  cda_rail::cli::finalize_mb_sim_settings(settings);
+
+  const auto all_settings = cda_rail::cli::generate_mb_sim_identifier(settings);
+  EXPECT_EQ(
+      all_settings,
+      "3600_Greedy_10_random_0.4_0.001_0.99_10_1000_100_10_10_0.7_0.1_f_-1");
+  ASSERT_TRUE(settings.exporting.parameter_identifier.has_value());
+  EXPECT_EQ(settings.exporting.parameter_identifier.value_or(""),
+            cda_rail::cli::hash_identifier(all_settings));
+
+  settings.seed = 3;
+  EXPECT_EQ(cda_rail::cli::generate_mb_sim_identifier(settings),
+            "3600_Greedy_10_3_0.4_0.001_0.99_10_1000_100_10_10_0.7_0.1_f_-1");
+}
+
 TEST(CliVssOptions, ModelAndSolverSettings) {
   cda_rail::cli::VssMipSettings settings;
   CLI::App                      app;
@@ -1844,6 +1961,45 @@ TEST(CliOptions, MbAStarSettingsReachTheSolver) {
 
   with_debug_logging([&settings] {
     cda_rail::cli::log_mb_astar_settings(settings, "the-directory");
+  });
+}
+
+TEST(CliOptions, MbSimSettingsReachTheSolver) {
+  cda_rail::cli::MbSimSettings settings;
+  CLI::App                     app;
+  cda_rail::cli::add_mb_sim_options(app, settings);
+  app.parse(std::string{
+      "-x 100 -m GeneticLocal --max-stall-time 3 --seed 7 "
+      "--local-start-fraction 0.5 --local-abort-fraction 0.01 "
+      "--local-contraction 0.9 --greedy-train-stall-time 20 "
+      "--genetic-population 30 --genetic-generations 40 "
+      "--genetic-stall-generations 5 --genetic-elite 2 "
+      "--genetic-crossover-fraction 0.6 --genetic-mutation-rate 0.2 "
+      "--genetic-multithread"});
+  cda_rail::cli::finalize_mb_sim_settings(settings);
+
+  EXPECT_DOUBLE_EQ(cda_rail::cli::mb_sim_model_detail(settings).max_exit_delay,
+                   100);
+
+  const auto strategy = cda_rail::cli::mb_sim_solver_strategy(settings);
+  EXPECT_EQ(strategy.search_method,
+            cda_rail::solver::simulation_based::SearchMethod::GeneticLocal);
+  EXPECT_EQ(strategy.max_stall_time, 3);
+  EXPECT_EQ(strategy.seed, 7);
+  EXPECT_DOUBLE_EQ(strategy.local_params.start_sampling_range_fraction, 0.5);
+  EXPECT_DOUBLE_EQ(strategy.local_params.abort_sampling_range_fraction, 0.01);
+  EXPECT_DOUBLE_EQ(strategy.local_params.contraction_coeff, 0.9);
+  EXPECT_EQ(strategy.greedy_params.per_train_stall_time.count(), 20);
+  EXPECT_EQ(strategy.genetic_params.population, 30);
+  EXPECT_EQ(strategy.genetic_params.gen_max, 40);
+  EXPECT_EQ(strategy.genetic_params.stall_max, 5);
+  EXPECT_EQ(strategy.genetic_params.n_elite, 2);
+  EXPECT_DOUBLE_EQ(strategy.genetic_params.xover_frac, 0.6);
+  EXPECT_DOUBLE_EQ(strategy.genetic_params.mut_rate, 0.2);
+  EXPECT_TRUE(strategy.genetic_params.is_multithread);
+
+  with_debug_logging([&settings] {
+    cda_rail::cli::log_mb_sim_settings(settings, "the-directory");
   });
 }
 
