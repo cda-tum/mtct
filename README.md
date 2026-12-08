@@ -12,9 +12,7 @@
   <img src="_img/logo-train-control-toolkit-white-medium.png#gh-dark-mode-only" alt="MTCT logo" width="60%">
 </p>
 
-## A Tool for Automated Design and Optimization of ETCS Systems with Hybrid Train Detection or Moving Block
-
-Developers: Stefan Engels, Tom Peham, and Robert Wille
+## Automated Design and Optimization for ETCS with Hybrid Train Detection and Moving Block
 
 ### Overview
 
