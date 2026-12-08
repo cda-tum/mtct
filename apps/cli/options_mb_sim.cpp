@@ -32,6 +32,13 @@ const std::map<std::string, SearchMethod>& search_method_map() {
 } // namespace
 
 void cda_rail::cli::add_mb_sim_options(CLI::App& app, MbSimSettings& settings) {
+  // Register all CLI options for the moving-block simulation solver.
+  //
+  // The options are intentionally grouped by subsystem (model, solver,
+  // local search, etc.) so users can discover related parameters together
+  // and maintainers can extend one section without affecting others.
+
+  // Model parameters: influence simulation model behavior and bounds.
   app.add_option("-x,--max-exit-delay", settings.max_exit_delay,
                  "Maximal delay (in seconds) with which a train is allowed "
                  "to leave the network compared to its scheduled exit "
@@ -41,6 +48,7 @@ void cda_rail::cli::add_mb_sim_options(CLI::App& app, MbSimSettings& settings) {
       ->capture_default_str()
       ->group("Model Parameters");
 
+  // Solver parameters: control search strategy, stopping behavior, and RNG.
   app.add_option("-m,--search-method", settings.search_method,
                  "Search method. Currently supports 'Random', 'RandomLocal', "
                  "'Greedy', 'Grasp', 'Genetic', and 'GeneticLocal'.")
@@ -60,6 +68,7 @@ void cda_rail::cli::add_mb_sim_options(CLI::App& app, MbSimSettings& settings) {
                  "used.")
       ->group("Solver Parameters");
 
+  // Local-search parameters: tune neighborhood size and convergence behavior.
   app.add_option("--local-start-fraction",
                  settings.local_params.start_sampling_range_fraction,
                  "Fraction of the range of every decision by which the local "
