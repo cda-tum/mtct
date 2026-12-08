@@ -384,6 +384,27 @@ TEST(GenPOMovingBlockSimulationSolver,
   }
 }
 
+TEST(GenPOMovingBlockSimulationSolver, TrajectoryStopsBeforeLowerSpeedLimit) {
+  // Entering with 4 m/s, the rear of the train of 0.1 m has to stop at the exit
+  // vertex, i.e., at 1.8 m. Braking uniformly to this point, it would pass the
+  // speed limit of 1 m/s at 1.6 m with about 1.33 m/s, so it stops at 1.6 m
+  // with its deceleration of 5 m/s^2 instead.
+  Network    network;
+  const auto v0    = network.add_vertex("v0", VertexType::TTD, 0);
+  const auto v1    = network.add_vertex("v1", VertexType::TTD, 0);
+  const auto v2    = network.add_vertex("v2", VertexType::TTD, 0);
+  const auto v0_v1 = network.add_edge(v0, v1, 1.6, 4, true);
+  const auto v1_v2 = network.add_edge(v1, v2, 0.1, 1, true);
+  network.add_successor(v0_v1, v1_v2);
+  instances::GeneralPerformanceOptimizationInstance instance(network);
+  instance.add_train("Train1", 0.1, 4, 1, 5, true, 0, 4, v0, 10, 0, v2, 1);
+  const SimulationInstance simulation_instance(instance, 100);
+
+  const TrainTrajectory trajectory(simulation_instance, 0, full_speed());
+  EXPECT_NEAR(trajectory.get_position(1), 1.6, 1e-6);
+  EXPECT_EQ(trajectory.get_speed(1), 0);
+}
+
 TEST(GenPOMovingBlockSimulationSolver,
      TrajectoryMissesStopWithoutLongPlatform) {
   // The platform is shorter than the train, so the stop cannot be served
@@ -551,6 +572,28 @@ TEST(GenPOMovingBlockSimulationSolver, RejectsInconsistentInstance) {
   GenPOMovingBlockSimulationSolver solver(instance);
   EXPECT_THROW((void)solver.solve({}, {}, {}, 1, false),
                exceptions::ConsistencyException);
+}
+
+TEST(GenPOMovingBlockSimulationSolver, GeneticSearchIsReproducible) {
+  const auto               instance = one_edge_instance({0, 20});
+  const SimulationInstance simulation_instance(instance, 100);
+  const GeneticParams      params{.population = 10, .gen_max = 3, .n_elite = 2};
+  RoutingSolver            first(simulation_instance, 42);
+  RoutingSolver            second(simulation_instance, 42);
+
+  const auto result_1 = first.genetic_search(params, false, {});
+  const auto result_2 = second.genetic_search(params, false, {});
+  EXPECT_DOUBLE_EQ(result_1.get_score_set().get_score(),
+                   result_2.get_score_set().get_score());
+  const auto& solutions_1 = result_1.get_solutions().solutions;
+  const auto& solutions_2 = result_2.get_solutions().solutions;
+  ASSERT_EQ(solutions_1.size(), solutions_2.size());
+  for (size_t tr = 0; tr < solutions_1.size(); ++tr) {
+    EXPECT_EQ(solutions_1.at(tr).switch_directions,
+              solutions_2.at(tr).switch_directions);
+    EXPECT_EQ(solutions_1.at(tr).v_targets.targets,
+              solutions_2.at(tr).v_targets.targets);
+  }
 }
 
 TEST(GenPOMovingBlockSimulationSolver, RejectsInvalidSearchParameters) {

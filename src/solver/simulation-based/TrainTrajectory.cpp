@@ -293,22 +293,39 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
               stop_point = restriction.pos;
             }
           }
-          if (stop_point.has_value() &&
-              stop_point.value() - pos <= (v / 2) + EPS) {
-            // Only if the deceleration suffices to stop there
-            if (stop_point.value() - pos >= (v * v / (2 * d)) - BRAKING_SLACK) {
-              step_end          = {.pos = stop_point.value(), .speed = 0.0};
-              stops_within_step = true;
-            } else {
-              infeasible = true;
-            }
+          // Whether braking uniformly from v to a standstill at stop keeps the
+          // speed restrictions before stop
+          const auto keeps_restrictions = [&](double stop) {
+            return std::ranges::all_of(
+                restrictions, [&](const SpeedRestriction& restriction) {
+                  const auto s     = restriction.pos;
+                  const auto max_v = restriction.max_speed + EPS;
+                  return s >= stop - EPS ||
+                         v * v * (1 - ((s - pos) / (stop - pos))) <=
+                             max_v * max_v;
+                });
+          };
+          const bool stop_within_reach =
+              stop_point.has_value() &&
+              stop_point.value() - pos <= (v / 2) + EPS;
+          if (stop_within_reach &&
+              stop_point.value() - pos < (v * v / (2 * d)) - BRAKING_SLACK) {
+            // The deceleration does not suffice to stop there
+            infeasible = true;
+          } else if (stop_within_reach &&
+                     keeps_restrictions(stop_point.value())) {
+            step_end          = {.pos = stop_point.value(), .speed = 0.0};
+            stops_within_step = true;
           } else if (v <= d) {
+            // With the maximal deceleration, which keeps the speed
+            // restrictions, possibly before stop_point
             step_end          = {.pos = pos + (v * v / (2 * d)), .speed = 0.0};
             stops_within_step = true;
-          } else if (feasible(w_lo, BRAKING_SLACK)) {
-            w = w_lo;
           } else {
-            infeasible = true;
+            // Braking as hard as possible is infeasible unless the braking
+            // checked by the previous time step holds up to the slack
+            w          = w_lo;
+            infeasible = !feasible(w_lo, BRAKING_SLACK);
           }
         }
       }
