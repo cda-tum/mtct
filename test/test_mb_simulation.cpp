@@ -357,6 +357,44 @@ TEST(GenPOMovingBlockSimulationSolver, TrajectoryThatCannotBrakeDoesNotLeave) {
   EXPECT_FALSE(TrainTrajectory(too_close_simulation, 0, full_speed())
                    .get_rear_exit_time()
                    .has_value());
+
+  // Entering with 4 m/s and decelerating with 5 m/s^2, the train stops within
+  // a time step, but even then passes the speed limit of 1 m/s at 1 m with
+  // about 2.45 m/s
+  Network    limit_network;
+  const auto u0    = limit_network.add_vertex("v0", VertexType::TTD, 0);
+  const auto u1    = limit_network.add_vertex("v1", VertexType::TTD, 0);
+  const auto u2    = limit_network.add_vertex("v2", VertexType::TTD, 0);
+  const auto u0_u1 = limit_network.add_edge(u0, u1, 1, 4, true);
+  const auto u1_u2 = limit_network.add_edge(u1, u2, 100, 1, true);
+  limit_network.add_successor(u0_u1, u1_u2);
+  instances::GeneralPerformanceOptimizationInstance limit_too_close(
+      limit_network);
+  limit_too_close.add_train("Train1", 0.1, 4, 1, 5, true, 0, 4, u0, 200, 1, u2,
+                            1);
+  const SimulationInstance limit_too_close_simulation(limit_too_close, 500);
+  EXPECT_FALSE(TrainTrajectory(limit_too_close_simulation, 0, full_speed())
+                   .get_rear_exit_time()
+                   .has_value());
+
+  // Entering with 1 m/s and decelerating with 1 m/s^2, the rear of the train of
+  // 0.1 m can just stop at the exit vertex, i.e., at 0.5 m, but passes the
+  // speed limit of 0.5 m/s at 0.2 m with about 0.775 m/s
+  Network    stop_network;
+  const auto w0    = stop_network.add_vertex("v0", VertexType::TTD, 0);
+  const auto w1    = stop_network.add_vertex("v1", VertexType::TTD, 0);
+  const auto w2    = stop_network.add_vertex("v2", VertexType::TTD, 0);
+  const auto w0_w1 = stop_network.add_edge(w0, w1, 0.2, 1, true);
+  const auto w1_w2 = stop_network.add_edge(w1, w2, 0.2, 0.5, true);
+  stop_network.add_successor(w0_w1, w1_w2);
+  instances::GeneralPerformanceOptimizationInstance limit_before_stop(
+      stop_network);
+  limit_before_stop.add_train("Train1", 0.1, 1, 1, 1, true, 0, 1, w0, 10, 0, w2,
+                              1);
+  const SimulationInstance limit_before_stop_simulation(limit_before_stop, 100);
+  EXPECT_FALSE(TrainTrajectory(limit_before_stop_simulation, 0, full_speed())
+                   .get_rear_exit_time()
+                   .has_value());
 }
 
 TEST(GenPOMovingBlockSimulationSolver,

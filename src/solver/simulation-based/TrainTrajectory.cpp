@@ -317,10 +317,17 @@ void cda_rail::solver::simulation_based::TrainTrajectory::simulate(
             step_end          = {.pos = stop_point.value(), .speed = 0.0};
             stops_within_step = true;
           } else if (v <= d) {
-            // With the maximal deceleration, which keeps the speed
-            // restrictions, possibly before stop_point
+            // With the maximal deceleration, possibly before stop_point. No
+            // braking keeps a restriction that this one violates.
             step_end          = {.pos = pos + (v * v / (2 * d)), .speed = 0.0};
             stops_within_step = true;
+            infeasible        = std::ranges::any_of(
+                restrictions, [&](const SpeedRestriction& restriction) {
+                  const auto s     = restriction.pos;
+                  const auto max_v = restriction.max_speed;
+                  return pos + (((v * v) - (max_v * max_v)) / (2 * d)) >
+                         s + BRAKING_SLACK;
+                });
           } else {
             // Braking as hard as possible is infeasible unless the braking
             // checked by the previous time step holds up to the slack
