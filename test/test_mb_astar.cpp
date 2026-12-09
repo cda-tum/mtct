@@ -2876,6 +2876,46 @@ SOLVER_TEST(Stammstrecke4Trains) {
   EXPECT_GE(sol_obj_4.get_lower_bound(), 0);
 }
 
+SOLVER_TEST(SuccessorsFoundTwiceAreNoReexplorations) {
+  // The successors of a state contain a state twice if two path extensions of
+  // a train share the edges up to a stop. In the time-aware state space, which
+  // is a tree, no state is reexplored nonetheless.
+  const solver::GeneralSolutionSettings export_settings{
+      .export_option        = solver::GeneralExportOption::ExportSolution,
+      .working_directory    = simulator_type == simulator::SimulatorType::Greedy
+                                  ? "tmp_reexploration_greedy"
+                                  : "tmp_reexploration_event",
+      .parameter_identifier = "reexploration"};
+  const solver::astar_based::SolverStrategyMBAStar strategy{
+      .next_state_strategy =
+          solver::astar_based::NextStateStrategy::NextRelevantTTD,
+      .time_aware_state_transitions = true};
+  for (const auto& [name, subdirectory] :
+       {std::pair{"GeneralStammstrecke1Trains", "gen-po"},
+        std::pair{"Overtake", "atmos2023"}}) {
+    const instances::GeneralPerformanceOptimizationInstance instance(
+        name, subdirectory, "./data");
+    solver::astar_based::GenPOMovingBlockAStarSolver solver(instance);
+    const auto                                       sol_obj =
+        solver.solve({.dt = 15, .simulator_type = simulator_type}, strategy,
+                     export_settings, -1, false);
+    EXPECT_EQ(sol_obj.get_status(), SolutionStatus::Optimal) << name;
+
+    const auto path =
+        sol_obj.get_export_path(export_settings.working_directory,
+                                export_settings.solution_subdirectory,
+                                export_settings.parameter_identifier) /
+        "solver_data.json";
+    std::ifstream data_file(path);
+    ASSERT_TRUE(data_file.is_open()) << path;
+    nlohmann::json data;
+    data_file >> data;
+    data_file.close();
+    std::filesystem::remove_all(export_settings.working_directory);
+    EXPECT_EQ(data.at("state_reexplorations_int").get<int>(), 0) << name;
+  }
+}
+
 SOLVER_TEST(HighWeightTrain) {
   // clang-format off
   // v0a -- v1a -

@@ -20,7 +20,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -84,13 +84,15 @@ cda_rail::solver::astar_based::GenPOMovingBlockAStarSolver::solve(
   int completions_found{0};
   int completions_infeasible{0};
 
-  std::unordered_set<simulator::SimulatorState> explored_states;
-  MinPriorityQueue                              pq;
-  int                                           state_reexplorations{0};
-  int                                           states_simulated{0};
-  double                                        max_edge_cost{-INF};
-  double                                        min_edge_cost{INF};
-  double max_heuristic_inconsistency{0.0};
+  // Every explored state with the iteration in which it was found
+  std::unordered_map<simulator::SimulatorState, size_t> explored_states;
+
+  MinPriorityQueue pq;
+  int              state_reexplorations{0};
+  int              states_simulated{0};
+  double           max_edge_cost{-INF};
+  double           min_edge_cost{INF};
+  double           max_heuristic_inconsistency{0.0};
 
   cda_rail::instances::SolGeneralPerformanceOptimizationInstance sol_object(
       stop_discretization.original());
@@ -153,7 +155,7 @@ cda_rail::solver::astar_based::GenPOMovingBlockAStarSolver::solve(
          init_obj + solver_strategy_input.a_star_weight * init_heuristic_val,
          init_obj + init_heuristic_val, simulator->is_final_state(), init_state,
          init_simulator_result});
-    explored_states.insert(init_state);
+    explored_states.emplace(init_state, 0);
   }
 
   size_t                    iteration = 0;
@@ -244,9 +246,14 @@ cda_rail::solver::astar_based::GenPOMovingBlockAStarSolver::solve(
       i++;
       const bool is_completion = completed && i == next_states_set.size();
       PLOGV << "Processing next state " << i << "/" << next_states_set.size();
-      if (explored_states.contains(s)) {
+      if (const auto explored = explored_states.find(s);
+          explored != explored_states.end()) {
         PLOGV << "State already explored, skipping.";
-        state_reexplorations++;
+        // The successors can contain a state twice, e.g., if two path
+        // extensions share the edges up to a stop, which is no reexploration
+        if (explored->second != iteration) {
+          state_reexplorations++;
+        }
         continue;
       }
       simulator->set_simulator_state(s);
@@ -317,7 +324,7 @@ cda_rail::solver::astar_based::GenPOMovingBlockAStarSolver::solve(
       if (heuristic_feas) {
         pq.push({obj, heuristic_val, new_obj, new_unweighted_obj, final, s,
                  sim_res});
-        explored_states.insert(s);
+        explored_states.emplace(s, iteration);
         PLOGV << "State added to priority queue.";
       }
     }
